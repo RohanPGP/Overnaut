@@ -1078,6 +1078,8 @@ function confirmModal(title, body, confirmAct, confirmLabel) {
 }
 
 /* --- action dispatcher --------------------------------------------------- */
+/* checksum so a casually edited save code is rejected (not tamper-proof) */
+function saveSum(str) { let h = 2166136261; const s2 = 'ovn7' + str; for (let i = 0; i < s2.length; i++) { h ^= s2.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); }
 const ACT = {
   backdrop: (d, t) => { if (!t.dataset.sticky) closeModal(); },
   closeModal: () => { closeModal(); sfx.click(); },
@@ -1107,7 +1109,7 @@ const ACT = {
   toggleCam: () => { profile.settings.cam = profile.settings.cam === 'top' ? 'cine' : 'top'; save(); showSettings(); sfx.click(); },
   toggleQuality: () => { profile.settings.quality = profile.settings.quality === 'high' ? 'low' : 'high'; save(); showSettings(); },
   saveExport: () => {
-    let code = ''; try { save(); code = btoa(unescape(encodeURIComponent(JSON.stringify(profile)))); } catch (e) { code = ''; }
+    let code = ''; try { save(); const pl = btoa(unescape(encodeURIComponent(JSON.stringify(profile)))); code = pl + '.' + saveSum(pl); } catch (e) { code = ''; }
     openModal(`<div class="settings"><div class="modal-title"><h2>Your save code</h2><button class="icon-btn small" data-act="closeModal" aria-label="Close">${ic('close')}</button></div>
       <p class="muted">Copy this and keep it somewhere safe (a notes app or a message to yourself). Paste it into Load code on any device to get your progress back.</p>
       <textarea id="saveBox" readonly style="width:100%;height:120px;background:#0b0d14;color:#cfd6ea;border:1px solid #2a3042;border-radius:8px;padding:8px;font:11px monospace">${code}</textarea>
@@ -1123,7 +1125,9 @@ const ACT = {
   saveImport: () => {
     const b = $('#saveBox'); if (!b) return;
     try {
-      const obj = JSON.parse(decodeURIComponent(escape(atob(b.value.trim()))));
+      const raw = b.value.trim(), dot = raw.lastIndexOf('.');
+      if (dot < 1 || saveSum(raw.slice(0, dot)) !== raw.slice(dot + 1)) throw new Error('sum');
+      const obj = JSON.parse(decodeURIComponent(escape(atob(raw.slice(0, dot)))));
       if (!obj || typeof obj !== 'object' || !obj.ownedShips) throw new Error('bad');
       localStorage.setItem(SAVE_KEY, JSON.stringify(obj)); window.removeEventListener('beforeunload', save); location.reload();
     } catch (e) { toast('That code did not work', 'Copy the whole thing and try again.'); }
@@ -1986,7 +1990,13 @@ function spawnPowerup() {
 }
 /* Outpost: a rich cache far from the squad, ringed by sleeping guards that wake when you get close */
 function spawnOutpost() {
-  const g = G, sp = anywherePos(1500, 0);
+  const g = G, alive = g.players.filter(isAlive);
+  let sp = null;
+  for (let i = 0; i < 14 && alive.length && !sp; i++) {
+    const p = alive[randInt(0, alive.length - 1)], a = Math.random() * TAU, d = rand(1800, 3600), x = p.x + Math.cos(a) * d, y = p.y + Math.sin(a) * d;
+    if (x > 400 && y > 400 && x < WW - 400 && y < WH - 400 && !inRock(x, y, 320)) sp = { x, y };
+  }
+  if (!sp) sp = anywherePos(1500, 0);
   g.chests.push({ id: g.nid++, x: sp.x, y: sp.y, r: 17, pulse: 0, life: 140, out: true });
   const n = 7 + Math.min(5, Math.floor(g.wave / 2)), pool = ['gunner', 'tank', 'drone', 'dasher', 'gunner'];
   for (let i = 0; i < n; i++) {
@@ -1994,7 +2004,8 @@ function spawnOutpost() {
     const e = spawnEnemy(pool[i % pool.length], clamp(sp.x + Math.cos(a) * d, 40, WW - 40), clamp(sp.y + Math.sin(a) * d, 40, WH - 40), { tele: 0.01, noElite: i > 1 });
     e.guard = { x: sp.x, y: sp.y };
   }
-  ringFx(sp.x, sp.y, 420, '#f2a43a', 4, 0.9, 6); pop(sp.x, sp.y - 70, 'OUTPOST DETECTED', '#f2a43a', 16);
+  ringFx(sp.x, sp.y, 420, '#f2a43a', 4, 0.9, 6); pop(sp.x, sp.y - 70, 'OUTPOST', '#f2a43a', 16);
+  for (const p of alive) pop(p.x, p.y - 70, 'OUTPOST DETECTED (see gold !)', '#ffd95e', 14);
 }
 function spawnChest() { const sp = anywherePos(100, 0.6); G.chests.push({ id: G.nid++, x: sp.x, y: sp.y, r: 15, pulse: 0, life: 55 }); }
 
@@ -2576,6 +2587,7 @@ function updateEnemies(dt) {
       const gp = nearestAlive(e.guard.x, e.guard.y);
       if (!gp || Math.hypot(gp.x - e.guard.x, gp.y - e.guard.y) > 1000) { e.vx = 0; e.vy = 0; continue; }
       e.guard = null; e.tele = 0.35; e.tele0 = 0.35;
+      if (g.t - (g.guardPopT || -99) > 8) { g.guardPopT = g.t; pop(e.x, e.y - e.r - 24, 'GUARDS AWAKE!', '#ff9a2e', 15); g.shake = Math.max(g.shake || 0, 5); }
     }
     const tp = nearestAlive(e.x, e.y);
     if (!tp) continue;
@@ -2648,6 +2660,13 @@ function updateEnemies(dt) {
     e.x += e.vx * d; e.y += e.vy * d;
     if (e.type !== 'dasher' || e.st !== 'dash') { e.x = clamp(e.x, 8, WW - 8); e.y = clamp(e.y, 8, WH - 8); }
     else if (e.x < -60 || e.x > WW + 60 || e.y < -60 || e.y > WH + 60) { e.st = 'seek'; e.stT = 1; e.x = clamp(e.x, 8, WW - 8); e.y = clamp(e.y, 8, WH - 8); }
+    if (!(e.type === 'dasher' && e.st === 'dash')) {   // steer around asteroids instead of grinding on them
+      const spd = Math.hypot(e.vx, e.vy);
+      if (spd > 20) {
+        const lk = inRock(e.x + e.vx * 0.55, e.y + e.vy * 0.55, e.r + 45);
+        if (lk) { const rx = e.x - lk.x, ry = e.y - lk.y; let tx = -ry, ty = rx; if (tx * e.vx + ty * e.vy < 0) { tx = -tx; ty = -ty; } const tl = Math.hypot(tx, ty) || 1; e.vx += (tx / tl) * spd * 5 * d; e.vy += (ty / tl) * spd * 5 * d; }
+      }
+    }
     pushOutRocks(e, e.r * 0.9);
     if (e.type === 'dasher') e.face = Math.hypot(e.vx, e.vy) > 25 ? Math.atan2(e.vy, e.vx) : Math.atan2(dy, dx);
     if (e.type === 'gunner') e.face = Math.atan2(dy, dx);
@@ -3061,7 +3080,7 @@ function netBuildSnapshot() {
     B: g.bullets.slice(0, 90).map((b) => [r(b.x), r(b.y), r(b.vx), r(b.vy)]),
     O: g.orbs.map((o) => [o.id, r(o.x), r(o.y), o.shard ? 1 : 0, r(o.life * 10), o.mag ? 1 : 0]),
     U: g.powerups.map((u) => [u.id, r(u.x), r(u.y), PTYPES.indexOf(u.type), r(u.life * 10)]),
-    C: g.chests.map((c) => [c.id, r(c.x), r(c.y), r(c.life * 10)]),
+    C: g.chests.map((c) => [c.id, r(c.x), r(c.y), r(c.life * 10), c.out ? 1 : 0]),
     Q: g.quest ? [g.quest.text, g.quest.progress, g.quest.target] : null,
     ev: g.evq
   };
@@ -3215,7 +3234,7 @@ function netApplySnapshot(s) {
   for (const id of [...g.omap.keys()]) if (!oseen.has(id)) g.omap.delete(id);
   g.orbs = ol;
   g.powerups = s.U.map((a) => ({ id: a[0], x: a[1], y: a[2], r: 12, type: PTYPES[a[3]] || 'cell', pulse: a[0], life: a[4] / 10 }));
-  g.chests = s.C.map((a) => ({ id: a[0], x: a[1], y: a[2], r: 15, pulse: a[0], life: a[3] / 10 }));
+  { const oldC = new Map(g.chests.map((c) => [c.id, c])); g.chests = s.C.map((a) => { const c = oldC.get(a[0]) || { id: a[0], pulse: a[0] }; c.x = a[1]; c.y = a[2]; c.life = a[3] / 10; c.out = !!a[4]; c.r = c.out ? 17 : 15; return c; }); }
 
   for (const ev of s.ev || []) {
     switch (ev[0]) {
@@ -3515,7 +3534,7 @@ function buildWorld() {
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), eu = new THREE.Euler(), sc = new THREE.Vector3(), ps = new THREE.Vector3(), col = new THREE.Color();
     ROCKS.forEach((k, i) => {
       const R = k.r * K3; eu.set(k.rx, k.ry, k.rz); q.setFromEuler(eu); sc.set(R * k.sx, R * k.sy, R * k.sz); ps.set(k.x * K3, R * 0.12, k.y * K3);
-      m4.compose(ps, q, sc); W3.asteroids.setMatrixAt(i, m4); W3.asteroids.setColorAt(i, col.setHSL(0.6 + k.c * 0.1, 0.16 + k.c * 0.16, 0.09 + k.c * 0.07));
+      k.i = i; m4.compose(ps, q, sc); W3.asteroids.setMatrixAt(i, m4); W3.asteroids.setColorAt(i, col.setHSL(0.6 + k.c * 0.1, 0.16 + k.c * 0.16, 0.09 + k.c * 0.07));
     });
     W3.asteroids.instanceMatrix.needsUpdate = true; if (W3.asteroids.instanceColor) W3.asteroids.instanceColor.needsUpdate = true;
     W3.asteroids.frustumCulled = false; scene3.add(W3.asteroids);
@@ -3668,8 +3687,28 @@ function applyQuality3(dt) {
   W3.dust.visible = !low; W3.stars.visible = true;
   R3.setSize(glCv.clientWidth || 1, glCv.clientHeight || 1, false);
 }
+
+/* rocks next to the camera target sink low so they never hide the ship or the fight */
+function updateRockFade(dt) {
+  const me = myPlayer(); if (!me || !W3.asteroids) return;
+  const cx = S3.cx || me.x, cy = S3.cy || me.y, act = W3.fadeAct || (W3.fadeAct = new Map());
+  for (let gx = Math.floor((cx - 700) / ROCK_CELL); gx <= Math.floor((cx + 700) / ROCK_CELL); gx++) for (let gy = Math.floor((cy - 700) / ROCK_CELL); gy <= Math.floor((cy + 700) / ROCK_CELL); gy++) {
+    const a = ROCK_GRID.get(gx * 1000 + gy); if (!a) continue;
+    for (const k of a) { if (Math.hypot(k.x - cx, k.y - cy) < k.r + 360 && !act.has(k)) act.set(k, k.f === undefined ? 1 : k.f); }
+  }
+  const m4 = W3.m4r || (W3.m4r = new THREE.Matrix4()), q = W3.qr || (W3.qr = new THREE.Quaternion()), eu = W3.er || (W3.er = new THREE.Euler()), sc = W3.sr || (W3.sr = new THREE.Vector3()), ps = W3.pr || (W3.pr = new THREE.Vector3());
+  for (const [k] of act) {
+    const near = Math.hypot(k.x - cx, k.y - cy) < k.r + 360, tgt = near ? 0.3 : 1, f0 = k.f === undefined ? 1 : k.f;
+    const f = f0 + (tgt - f0) * Math.min(1, dt * 5);
+    k.f = f; const R = k.r * K3; eu.set(k.rx, k.ry, k.rz); q.setFromEuler(eu); sc.set(R * k.sx, R * k.sy * f, R * k.sz); ps.set(k.x * K3, R * 0.12 * f, k.y * K3);
+    m4.compose(ps, q, sc); W3.asteroids.setMatrixAt(k.i, m4);
+    if (!near && Math.abs(f - 1) < 0.01) act.delete(k);
+  }
+  W3.asteroids.instanceMatrix.needsUpdate = true;
+}
 function updateWorld(g, dt, tt) {
-  applyQuality3(dt);
+  applyQuality3(dt); updateRockFade(dt);
+  if (!profile.camHint && !isTouch && g.introT > 3.6) { profile.camHint = true; save(); toast('Camera controls', 'Drag the mouse to turn the view, scroll to zoom, press C to reset.'); }
   const me = myPlayer(), K = K3;
   if (S3.g !== g) { S3.g = g; resetDynamic(); g.i3 = 0; W3.lastLevel = g.level; W3.lastBoss = 0; }
   if (!g.i3) { g.i3 = 1; g.introT = 0; W3.cam.tx = clamp(me.x * K, 40, AW - 40); W3.cam.tz = clamp(me.y * K, 28, AH - 28); W3.cam.zoom = 1; for (const p of g.players) p.invuln = Math.max(p.invuln, 3.2); }
@@ -3887,7 +3926,7 @@ function syncItems3(g, dt, tt) {
     const y = 1.6 + Math.sin(o.pulse) * 0.5;
     it.grp.position.set(o.x * K, y, o.y * K);
     if (kind === 'pu') { it.hx.rotation.y = it.spin * 2; it.rg.rotation.z = it.spin * 1.4; it.beam.scale.set(1 + Math.sin(tt * 4) * 0.1, 1, 1 + Math.sin(tt * 4) * 0.1); }
-    else { it.grp.rotation.y = Math.sin(tt) * 0.4; it.beam.rotation.y = tt; }
+    else { it.grp.rotation.y = Math.sin(tt) * 0.4; it.beam.rotation.y = tt; const big = o.out ? 1.9 : 1; it.grp.scale.setScalar(big); if (o.out) it.beam.scale.set(1.6, 2.4, 1.6); }
   };
   for (const u of g.powerups) touch(u, 'pu');
   for (const c of g.chests) touch(c, 'ch');
@@ -4123,7 +4162,7 @@ function drawMinimap(c, g, camX, camY, zoom) {
   const vw = GW * zoom * sx, vh = GH * zoom * sy;
   c.strokeStyle = 'rgba(255,255,255,0.28)'; c.strokeRect(x0 + camX * sx - vw / 2, y0 + camY * sy - vh / 2, vw, vh);
   for (const e of g.enemies) { if (e.dead) continue; c.fillStyle = e.type === 'boss' ? '#ff4458' : e.guard ? '#ff9a2e' : e.elite ? '#ffd95e' : 'rgba(255,106,120,0.85)'; const r = e.type === 'boss' ? 3.2 : e.guard ? 2.4 : 1.4; c.fillRect(x0 + e.x * sx - r / 2, y0 + e.y * sy - r / 2, r, r); }
-  c.fillStyle = '#f2a43a'; for (const o of g.chests) c.fillRect(x0 + o.x * sx - 2.5, y0 + o.y * sy - 2.5, 5, 5);
+  for (const o of g.chests) { c.fillStyle = o.out ? '#ffe27a' : '#f2a43a'; const q = o.out ? 7 : 5; c.fillRect(x0 + o.x * sx - q / 2, y0 + o.y * sy - q / 2, q, q); }
   c.fillStyle = '#c084fc'; for (const o of g.powerups) c.fillRect(x0 + o.x * sx - 1.8, y0 + o.y * sy - 1.8, 3.6, 3.6);
   for (const p of g.players) { if (p.left) continue; c.fillStyle = p.hull > 0 ? p.col : '#5b6477'; c.beginPath(); c.arc(x0 + p.x * sx, y0 + p.y * sy, 3, 0, TAU); c.fill(); }
   c.restore();
@@ -4131,7 +4170,7 @@ function drawMinimap(c, g, camX, camY, zoom) {
 function drawMarkers(c, g, toScreen) {
   const M = 26, items = [];
   for (const e of g.enemies) if (e.type === 'boss' && !e.dead) items.push([e.x, e.y, '#ff4458', 'B']);
-  { const me0 = myPlayer(); const near = g.chests.slice().sort((a, b) => Math.hypot(a.x - me0.x, a.y - me0.y) - Math.hypot(b.x - me0.x, b.y - me0.y)).slice(0, 3); for (const o of near) items.push([o.x, o.y, '#f2a43a', '$']); }
+  { const me0 = myPlayer(); const near = g.chests.filter((o) => !o.out).sort((a, b) => Math.hypot(a.x - me0.x, a.y - me0.y) - Math.hypot(b.x - me0.x, b.y - me0.y)).slice(0, 2); for (const o of near) items.push([o.x, o.y, '#f2a43a', '$']); for (const o of g.chests) if (o.out) items.push([o.x, o.y, '#ffe27a', '!']); }
   const me = myPlayer();
   for (const p of g.players) if (p !== me && !p.left) items.push([p.x, p.y, p.hull > 0 ? p.col : '#3ddc97', p.hull > 0 ? '' : '+']);
   c.save(); c.font = '800 11px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle';
@@ -4563,7 +4602,7 @@ function boot() {
   ensureDaily();
   refreshAll();
   if (!profile.tutorialDone) setTimeout(showTutorial, 450);
-  if (location.hash === '#debug') window.__ovn = { profile, startRun, endRun, get G() { return G; }, get NET() { return NET; }, update, updateFx, drawGame, syncHud, fmt, SHIPS, UPGRADES, CRATES, openDraft, pickAugment, requestPick, rollCrate, showTutorial, keys, ptr, refreshAll, openCrate, buyShip, buyUpgrade, ensureDaily, claimDaily, claimMission, doAscend, ascensionGain, hurtPlayer, S3, W3, use3d, triggerDash, triggerNova, netHost, netJoin, netStartRoom, isAlive, ROCKS, inRock, stepShip, readAxes, nearestAlive, netApplySnapshot };
+  if (location.hash === '#debug') window.__ovn = { profile, startRun, endRun, get G() { return G; }, get NET() { return NET; }, update, updateFx, drawGame, syncHud, fmt, SHIPS, UPGRADES, CRATES, openDraft, pickAugment, requestPick, rollCrate, showTutorial, keys, ptr, refreshAll, openCrate, buyShip, buyUpgrade, ensureDaily, claimDaily, claimMission, doAscend, ascensionGain, hurtPlayer, S3, W3, use3d, triggerDash, triggerNova, netHost, netJoin, netStartRoom, isAlive, ROCKS, inRock, saveSum, stepShip, readAxes, nearestAlive, netApplySnapshot };
   requestAnimationFrame(frame);
 }
 boot();
