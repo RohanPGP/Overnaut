@@ -1476,9 +1476,9 @@ const ptr = { down: false, x: WW / 2, y: WH / 2 };
 const PCOL = ['#f2a43a', '#3fd0c0', '#ff7a8a', '#b98cff'];
 /* Key layouts. Solo accepts both clusters plus the pointer. Local co-op splits them. */
 const KEYSETS = {
-  solo: { l: ['KeyA', 'ArrowLeft'], r: ['KeyD', 'ArrowRight'], u: ['KeyW', 'ArrowUp'], d: ['KeyS', 'ArrowDown'], dash: ['ShiftLeft', 'ShiftRight', 'KeyZ', 'KeyQ'], nova: ['Space', 'KeyE'] },
-  p1: { l: ['KeyA'], r: ['KeyD'], u: ['KeyW'], d: ['KeyS'], dash: ['ShiftLeft', 'KeyQ'], nova: ['KeyE', 'Space'] },
-  p2: { l: ['ArrowLeft'], r: ['ArrowRight'], u: ['ArrowUp'], d: ['ArrowDown'], dash: ['Period', 'ShiftRight'], nova: ['Slash', 'Enter'] }
+  solo: { l: ['KeyA', 'ArrowLeft'], r: ['KeyD', 'ArrowRight'], u: ['KeyW', 'ArrowUp'], d: ['KeyS', 'ArrowDown'], dash: ['ShiftLeft', 'ShiftRight', 'KeyZ', 'KeyQ'], nova: ['Space', 'KeyE'], fire: ['KeyF'] },
+  p1: { l: ['KeyA'], r: ['KeyD'], u: ['KeyW'], d: ['KeyS'], dash: ['ShiftLeft', 'KeyQ'], nova: ['KeyE', 'Space'], fire: ['KeyF'] },
+  p2: { l: ['ArrowLeft'], r: ['ArrowRight'], u: ['ArrowUp'], d: ['ArrowDown'], dash: ['Period', 'ShiftRight'], nova: ['Slash', 'Enter'], fire: ['Comma'] }
 };
 const anyKey = (arr) => { for (let i = 0; i < arr.length; i++) if (keys[arr[i]]) return true; return false; };
 const BLOCK_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Slash', 'Period', 'Enter'];
@@ -1515,6 +1515,10 @@ window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; a
 function setPtr(e) { if (S3.on && S3.setPtr && glCv) { S3.setPtr(e); return; } const r = cv.getBoundingClientRect(); ptr.x = ((e.clientX - r.left) / r.width) * GW + (S3.cx2 || 0); ptr.y = ((e.clientY - r.top) / r.height) * GH + (S3.cy2 || 0); }
 cv.addEventListener('pointerdown', (e) => { if (e.button === 2 || (S3.on && e.pointerType !== 'touch')) return; try { cv.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ } ptr.down = true; setPtr(e); });
 cv.addEventListener('pointermove', (e) => { if (ptr.down) setPtr(e); });
+/* mouse aim for manual fire (hold F): tracks the hovering mouse, not just a pressed one */
+const aimC = { x: 0.5, y: 0.5, has: false };
+window.addEventListener('pointermove', (ev) => { if (ev.pointerType === 'touch') return; const r = cv.getBoundingClientRect(); aimC.x = (ev.clientX - r.left) / r.width; aimC.y = (ev.clientY - r.top) / r.height; aimC.has = true; });
+function aimWorld() { if (!aimC.has) return null; if (S3.on && S3.unproject) { const q = S3.unproject(aimC.x, aimC.y); return { x: q[0], y: q[1] }; } return { x: aimC.x * GW + (S3.cx2 || 0), y: aimC.y * GH + (S3.cy2 || 0) }; }
 window.addEventListener('pointerup', () => { ptr.down = false; });
 window.addEventListener('pointercancel', () => { ptr.down = false; });
 
@@ -1560,7 +1564,7 @@ function netEvent(a) { const g = G; if (g && g.net === 'host' && g.evq.length < 
 function buildMods(ship, tl) {
   const S = ship.start;
   return {
-    orbitals: S.orbitals || 0, blaster: S.blaster || 0, spread: !!S.spread, pierce: 0, tesla: S.tesla || 0, cryo: 0,
+    orbitals: S.orbitals || 0, blaster: S.blaster || 1, spread: !!S.spread, pierce: 0, tesla: S.tesla || 0, cryo: 0,
     magnet: (S.magnet || 0) + tl('magnet') * 28,
     speed: ship.speed * (1 + tl('thrusters') * 0.05),
     dashCd: (ship.dashMult || 1) * Math.pow(0.91, tl('dash')),
@@ -1681,6 +1685,7 @@ function startRun(cfg) {
   if (g.coop) hint('coop', 'P1: WASD, Q dash, E nova.   P2: arrows, . dash, / nova.   Stay close to link up, touch a downed ship to revive it.', true);
   else if (net) hint('coop', 'Co-op online. Stay close to link up and touch a downed teammate to revive them.', true);
   else hint('move', isTouch ? 'Hold a finger on the screen to fly toward it. Collect gold orbs.' : 'Move with WASD or the arrow keys, or hold the mouse to fly toward it. Collect gold orbs.');
+  hint('autofire', isTouch ? 'Your ship shoots by itself at the closest enemy. Just fly near them.' : 'Your ship shoots by itself at the closest enemy. Hold F to aim and fire at your mouse.');
   syncHud(true);
   sfx.dash();
   if (net === 'host') netStartRun();
@@ -2355,6 +2360,7 @@ function update(dt) {
   }
 
   /* weapons per ship */
+  const lpl = localPlayers();
   for (const p of crew) {
     const M = p.mods;
     if (M.orbitals > 0) {
@@ -2372,11 +2378,13 @@ function update(dt) {
     if (M.blaster > 0) {
       p.shootT -= dt;
       if (p.shootT <= 0) {
+        const kset = KEYSETS[p.ctrl], held = !!(kset && kset.fire && lpl.includes(p) && anyKey(kset.fire)), aim = held ? aimWorld() : null;
         let best = null, bd = 1e9;
         for (const e of g.enemies) { if (e.dead || e.tele > 0) continue; const d = Math.hypot(e.x - p.x, e.y - p.y); if (d < bd) { bd = d; best = e; } }
-        if (best && bd < 560) {
+        if (aim || (best && bd < (held ? 900 : 560))) {
           p.shootT = Math.max(0.13, 0.62 - M.blaster * 0.075);
-          const ba = Math.atan2(best.y - p.y, best.x - p.x);
+          const ba = aim ? Math.atan2(aim.y - p.y, aim.x - p.x) : Math.atan2(best.y - p.y, best.x - p.x);
+          g.lastShotT = g.t; if (held) g.lastManualT = g.t;
           const angs = M.spread ? [ba - 0.2, ba, ba + 0.2] : [ba];
           const dmg = (1 + M.blaster * 0.55) * M.dmg;
           for (const a of angs) g.bullets.push({ x: p.x, y: p.y, vx: Math.cos(a) * 640, vy: Math.sin(a) * 640, life: 1.2, dmg, pierce: M.pierce, hit: [] });
@@ -2436,6 +2444,20 @@ function update(dt) {
     if (u.life <= 0) { g.powerups.splice(i, 1); continue; }
     const t = crew.find((p) => Math.hypot(p.x - u.x, p.y - u.y) < p.r + u.r + 4);
     if (t) { g.powerups.splice(i, 1); applyPowerup(u, t); }
+  }
+  if (g.t < 18 && g.wave <= 1 && g.mode !== 'bossrush') {   // so the very first seconds always have something to shoot
+    g.earlyT = (g.earlyT === undefined ? 2.2 : g.earlyT) - dt;
+    if (g.earlyT <= 0) {
+      g.earlyT = 2.2;
+      const al = g.players.filter(isAlive);
+      if (al.length && !al.some((p) => g.enemies.some((e) => !e.dead && Math.hypot(e.x - p.x, e.y - p.y) < 560)) ) {
+        const p = al[randInt(0, al.length - 1)];
+        for (let i = 0; i < 2; i++) {
+          const a = Math.random() * TAU, d = rand(380, 500), x = clamp(p.x + Math.cos(a) * d, 60, WW - 60), y = clamp(p.y + Math.sin(a) * d, 60, WH - 60);
+          if (!inRock(x, y, 40)) spawnEnemy('drone', x, y, { tele: 0.5, noElite: true });
+        }
+      }
+    }
   }
   g.outT = (g.outT === undefined ? 24 : g.outT) - dt;
   if (g.outT <= 0) { g.outT = rand(50, 72); if (!g.chests.some((c) => c.out) && g.enemies.length < 50) spawnOutpost(); }
@@ -4170,6 +4192,7 @@ function drawMinimap(c, g, camX, camY, zoom) {
 function drawMarkers(c, g, toScreen) {
   const M = 26, items = [];
   for (const e of g.enemies) if (e.type === 'boss' && !e.dead) items.push([e.x, e.y, '#ff4458', 'B']);
+  if (g.t < 25 && !g.kills) { const m0 = myPlayer(); let be = null, bd = 1e9; for (const e of g.enemies) { if (e.dead || e.tele > 0) continue; const d = Math.hypot(e.x - m0.x, e.y - m0.y); if (d < bd) { bd = d; be = e; } } if (be) items.push([be.x, be.y, '#ff6a78', '!']); }
   { const me0 = myPlayer(); const near = g.chests.filter((o) => !o.out).sort((a, b) => Math.hypot(a.x - me0.x, a.y - me0.y) - Math.hypot(b.x - me0.x, b.y - me0.y)).slice(0, 2); for (const o of near) items.push([o.x, o.y, '#f2a43a', '$']); for (const o of g.chests) if (o.out) items.push([o.x, o.y, '#ffe27a', '!']); }
   const me = myPlayer();
   for (const p of g.players) if (p !== me && !p.left) items.push([p.x, p.y, p.hull > 0 ? p.col : '#3ddc97', p.hull > 0 ? '' : '+']);
@@ -4235,9 +4258,25 @@ function buildSquad(g) {
   g.sqRefs = Array.from(H.squad.children).map((el) => ({ el, pips: el.querySelector('.sq-pips'), sh: el.querySelector('.sq-sh'), dash: el.querySelector('.sq-dash i'), key: '' }));
 }
 
+let autoTag = null;
+function syncAutoTag(g) {
+  if (!autoTag) {
+    autoTag = document.createElement('div'); autoTag.id = 'autoTag';
+    autoTag.style.cssText = 'position:absolute;left:50%;bottom:14px;transform:translateX(-50%);padding:5px 14px;border-radius:999px;font:700 11px system-ui,sans-serif;letter-spacing:.12em;background:rgba(8,10,18,.72);border:1px solid #2a3042;pointer-events:none;z-index:5;white-space:nowrap';
+    (document.querySelector('.hud') || document.body).appendChild(autoTag);
+  }
+  const me = myPlayer(); let txt, col;
+  if (!me || me.mods.blaster <= 0 && !me.mods.orbitals && !me.mods.tesla) { txt = 'NO CANNON'; col = '#ff8a8a'; }
+  else if (g.t - (g.lastManualT || -9) < 0.35) { txt = 'MANUAL FIRE'; col = '#ffd95e'; }
+  else if (g.t - (g.lastShotT || -9) < 0.5) { txt = 'FIRING'; col = '#7dffb0'; }
+  else { txt = isTouch ? 'AUTO-FIRE ON' : 'AUTO-FIRE ON   |   HOLD F TO AIM'; col = '#9fb3d9'; }
+  if (autoTag.textContent !== txt) autoTag.textContent = txt;
+  if (autoTag.style.color !== col) autoTag.style.color = col;
+}
 function syncHud() {
   const g = G;
   if (!g) return;
+  syncAutoTag(g);
   const me = myPlayer();
   setText(H.hudScore, fmtFull(g.score));
   setText(H.hudWaveLbl, g.mode === 'blitz' ? `${Math.ceil(g.timeLeft)}s left` : `Wave ${g.wave}`);
