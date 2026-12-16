@@ -301,7 +301,7 @@ const TIPS = [
   'Pulse Nova charges from kills and orbs. Save it for a boss wave or when you are surrounded.',
   'First augment of a run should usually be a weapon. Your ship has no gun until you install one.',
   'Higher difficulties pay far more shards. Cadet pays 0.6x, Nightmare pays 4.5x.',
-  'Keys open crates with a better return than shards do. Pilot level-ups and daily rewards give keys.',
+  'Keys open crates for their full drops. Crates bought with shards pay back less than they cost, so they are a shard sink, not a way to get rich.',
   'A Shard Surge booster doubles your next few runs. Pair it with a Veteran or Nightmare sortie.',
   'Ascension resets your shards, ships and tech but gives a permanent shard bonus. It gets stronger the further you push before resetting.',
   'Gunners keep their distance and fire in bursts. Orbitals shoot enemy bullets down.',
@@ -327,7 +327,7 @@ const defaultProfile = () => ({
   cores: 0, ascensions: 0, earnedCycle: 0, lifetime: 0,
   booster: { runs: 0, mult: 2 },
   avgRun: 3000,
-  hints: {}, tutorialDone: false, guideSeen: false,
+  story: { done: 0, seen: false }, hints: {}, tutorialDone: false, guideSeen: false,
   settings: { sfx: true, vol: 0.6, shake: true, quality: 'high', gfx3d: true, cam: 'cine' }
 });
 
@@ -356,7 +356,7 @@ function loadProfile() {
       const o = JSON.parse(old);
       base.pilotLevel = o.pilotLevel || 1; base.pilotXp = o.pilotXp || 0; base.bestScore = o.bestScore || 0;
       Object.assign(base.stats, o.stats || {});
-      base.tutorialDone = true;
+      base.tutorialDone = true; base.story.seen = true;
     }
   } catch (e) { /* storage blocked or corrupt: start clean */ }
   return base;
@@ -537,16 +537,23 @@ const CRATE_TABLE = {
   ark:       { lo: 14000000000, hi: 62000000000, xp: 3000, keyP: 1,   k: [6, 12], boostP: 0.2,  shipP: 0.05,  shipCap: 50000000000 }
 };
 
-function rollCrate(c) {
-  const T = CRATE_TABLE[c.id];
+/* Shard-bought crates are a money sink: their payout is scaled so the average return is ~45% of the price,
+   whatever the roll. (Without this, buying crates with their own payout compounded without limit.) */
+const SHARD_CRATE_RETURN = 0.45, JACKPOT_RATE = 0.125;
+function shardCrateFactor(c) {
+  const T = CRATE_TABLE[c.id], ev = (1 - JACKPOT_RATE) * (T.lo + T.hi) / 2 + JACKPOT_RATE * T.hi * 2;
+  return (SHARD_CRATE_RETURN * c.shards) / ev;
+}
+function rollCrate(c, pay) {
+  const T = CRATE_TABLE[c.id], F = pay === 'shard' ? shardCrateFactor(c) : 1;
   const pity = profile.pity[c.id] || 0;
   const jackpot = pity >= PITY_AT - 1 || Math.random() < 0.05;
   profile.pity[c.id] = jackpot ? 0 : pity + 1;
 
-  const res = { shards: Math.round(rand(T.lo, T.hi)), xp: T.xp, keys: 0, booster: false, ship: null, jackpot };
+  const res = { shards: Math.round(rand(T.lo, T.hi) * F), xp: T.xp, keys: 0, booster: false, ship: null, jackpot };
   if (Math.random() < T.keyP) res.keys = randInt(T.k[0], T.k[1]);
   if (Math.random() < T.boostP) res.booster = true;
-  if (jackpot) { res.shards = Math.round(T.hi * 2); res.keys += 2; res.xp *= 2; res.booster = res.booster || T.boostP > 0; }
+  if (jackpot) { res.shards = Math.round(T.hi * 2 * F); res.keys += 2; res.xp *= 2; res.booster = res.booster || T.boostP > 0; }
 
   if (T.shipP && (jackpot ? Math.random() < T.shipP * 3 : Math.random() < T.shipP)) {
     const pool = SHIPS.filter((s) => !profile.ownedShips.includes(s.id) && s.cost <= T.shipCap && s.cost > 0);
@@ -560,8 +567,8 @@ function openCrate(id, pay) {
   if (!c) return;
   if (pay === 'key') { if (profile.keys < c.keys) { sfx.deny(); return; } profile.keys -= c.keys; }
   else { if (profile.shards < c.shards) { sfx.deny(); return; } profile.shards -= c.shards; }
-  const res = rollCrate(c);
-  earn(res.shards); profile.keys += res.keys; addPilotXp(res.xp);
+  const res = rollCrate(c, pay);
+  profile.shards += res.shards; profile.keys += res.keys;   // crate payouts do not count as earned income (no ascension farming) addPilotXp(res.xp);
   if (res.booster) { profile.booster.runs += 3; profile.booster.mult = 2; }
   if (res.ship) profile.ownedShips.push(res.ship.id);
   save();
@@ -700,6 +707,7 @@ const PAGES = {
 
     return `<section class="deploy">
       <div class="col-main">
+        ${storyPanel()}
         <div class="panel pad briefing">
           <div class="eyebrow">Next sortie</div>
           <h1 class="title">${mode.name}</h1>
@@ -1630,8 +1638,9 @@ function defaultRoster(cfg) {
 function startRun(cfg) {
   closeModal();
   ensureDaily();
-  cfg = (cfg && (cfg.coop !== undefined || cfg.roster)) ? cfg : {};
-  const mode = modeById(profile.selectedMode), baseD = diffById(profile.selectedDiff);
+  cfg = (cfg && (cfg.coop !== undefined || cfg.roster || cfg.story !== undefined)) ? cfg : {};
+  const storyIdx = cfg.story !== undefined ? cfg.story : -1;
+  const mode = storyIdx >= 0 ? modeById('endless') : modeById(profile.selectedMode), baseD = diffById(profile.selectedDiff);
   const hardcore = mode.id === 'hardcore';
   const muts = (profile.mutators || []).filter((id) => mutById(id));
   const mutShard = muts.reduce((s, id) => s * mutById(id).shard, 1), mutScore = muts.reduce((s, id) => s * mutById(id).score, 1);
@@ -1680,12 +1689,13 @@ function startRun(cfg) {
   for (let i = 0; i < 7 + (n - 1) * 3; i++) spawnOrb(false);
   if (mode.id !== 'bossrush') for (let i = 0; i < 3 + (n - 1) * 2; i++) spawnEnemy('drone', undefined, undefined, { tele: 0.8 + i * 0.3, noElite: true });
   assignBounty();
+  if (storyIdx >= 0) initStory(g, storyIdx);
 
   enterGameView();
-  if (g.coop) hint('coop', 'P1: WASD, Q dash, E nova.   P2: arrows, . dash, / nova.   Stay close to link up, touch a downed ship to revive it.', true);
+  if (g.story) { /* story runs get their guidance from ORI */ } else if (g.coop) hint('coop', 'P1: WASD, Q dash, E nova.   P2: arrows, . dash, / nova.   Stay close to link up, touch a downed ship to revive it.', true);
   else if (net) hint('coop', 'Co-op online. Stay close to link up and touch a downed teammate to revive them.', true);
   else hint('move', isTouch ? 'Hold a finger on the screen to fly toward it. Collect gold orbs.' : 'Move with WASD or the arrow keys, or hold the mouse to fly toward it. Collect gold orbs.');
-  hint('autofire', isTouch ? 'Your ship shoots by itself at the closest enemy. Just fly near them.' : 'Your ship shoots by itself at the closest enemy. Hold F to aim and fire at your mouse.');
+  if (!g.story) hint('autofire', isTouch ? 'Your ship shoots by itself at the closest enemy. Just fly near them.' : 'Your ship shoots by itself at the closest enemy. Hold F to aim and fire at your mouse.');
   syncHud(true);
   sfx.dash();
   if (net === 'host') netStartRun();
@@ -1707,7 +1717,7 @@ function returnToLobby() {
   if (G) G.active = false;
   if (wasNet) netLeave();
   gameEl.classList.add('hidden'); lobbyEl.classList.remove('hidden'); $('#bgCanvas').classList.remove('hidden');
-  hideLayer(); closeModal();
+  hideLayer(); closeModal(); storyHudClear();
   UI.tab = 'deploy'; UI.tipIdx++;
   refreshAll(); $('#pageWrap').scrollTop = 0;
 }
@@ -2070,6 +2080,7 @@ function spawnBossWave() {
 
 function assignBounty() {
   const g = G;
+  if (g.story) return;
   const pool = [
     { type: 'orbs', label: (t) => `Collect ${t} pulse orbs`, target: Math.round((14 + g.wave * 3) * (1 + 0.5 * (g.players.length - 1))) },
     { type: 'kills', label: (t) => `Destroy ${t} enemies`, target: Math.round((8 + g.wave * 3) * (1 + 0.5 * (g.players.length - 1))) },
@@ -2296,7 +2307,7 @@ function update(dt) {
   const crew = ps.filter(isAlive);
   const nOn = ps.filter((p) => !p.left).length;
 
-  g.t += dt; g.wave = 1 + Math.floor(g.t / 18);
+  g.t += dt; g.wave = g.story ? g.story.m.wave + Math.floor(g.t / 45) : 1 + Math.floor(g.t / 18);
   profile.stats.playSec += dt;
   if (g.pending > 0 && !g.draftOpen && (g.autoDraft || g.autoOpen)) { g.autoDraft = false; openDraft(); if (g.draftOpen && g.draftPause) return; }
   if (g.draftOpen && !g.draftPause) {
@@ -2445,7 +2456,7 @@ function update(dt) {
     const t = crew.find((p) => Math.hypot(p.x - u.x, p.y - u.y) < p.r + u.r + 4);
     if (t) { g.powerups.splice(i, 1); applyPowerup(u, t); }
   }
-  if (g.t < 18 && g.wave <= 1 && g.mode !== 'bossrush') {   // so the very first seconds always have something to shoot
+  if (g.t < 18 && g.wave <= 1 && g.mode !== 'bossrush' && !g.story) {   // so the very first seconds always have something to shoot
     g.earlyT = (g.earlyT === undefined ? 2.2 : g.earlyT) - dt;
     if (g.earlyT <= 0) {
       g.earlyT = 2.2;
@@ -2485,11 +2496,12 @@ function update(dt) {
 
   /* spawning */
   g.nextBoss -= dt;
-  if (g.nextBoss <= 0) {
+  if (g.story) storyUpdate(dt);
+  else if (g.nextBoss <= 0) {
     if (g.mode !== 'bossrush' || !g.enemies.some((e) => !e.dead && e.type === 'boss')) { spawnBossWave(); g.nextBoss = g.mode === 'bossrush' ? 12 : 26; }
     else g.nextBoss = 1;
   }
-  if (g.mode !== 'bossrush') {
+  if (g.story) { /* handled by storyUpdate */ } else if (g.mode !== 'bossrush') {
     g.spawnT -= dt;
     const interval = Math.max(0.2, (1.0 - g.t * 0.011) / (D.spawn * g.scale));
     const cap = Math.min(46 + (nOn - 1) * 12, Math.round((6 + g.t * 0.26) * D.spawn * g.scale));
@@ -2774,7 +2786,7 @@ function settleRun(g, title, silent) {
   if (silent) { returnToLobby(); return; }
   const afford = SHIPS.filter((s) => !profile.ownedShips.includes(s.id) && profile.shards >= s.cost).sort((a, b) => b.cost - a.cost)[0];
   const squad = g.multi ? `<div class="squad-recap">${g.players.map((p) => `<div class="recap-row"><i style="background:${p.col}"></i><b>${esc(p.name)}</b><span class="muted">${esc(p.ship.name)}</span><span>${fmt(p.orbs)} orbs</span><span>${fmt(p.grazes)} grazes</span><span>${p.revives} revive${p.revives === 1 ? '' : 's'}</span></div>`).join('')}</div>` : '';
-  const toRoom = g.net ? `<button class="btn primary" data-act="backToRoom">Back to room</button>` : `<button class="btn primary" data-act="retry">Fly again</button>`;
+  const toRoom = g.story ? `<button class="btn primary" data-act="storyRetry">Retry mission</button>` : g.net ? `<button class="btn primary" data-act="backToRoom">Back to room</button>` : `<button class="btn primary" data-act="retry">Fly again</button>`;
   setTimeout(() => {
     if (!G || G !== g || g.active) return;
     showLayer(`<div class="modal-card debrief">
@@ -3728,8 +3740,23 @@ function updateRockFade(dt) {
   }
   W3.asteroids.instanceMatrix.needsUpdate = true;
 }
+function updateBeacon(g, tt) {
+  const w = g.story && g.story.way;
+  if (!W3.beacon) {
+    const grp = new THREE.Group();
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 3.2, 90, 20, 1, true), new THREE.MeshBasicMaterial({ color: 0x6fe6ff, transparent: true, opacity: 0.28, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+    col.position.y = 45; grp.add(col);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(9, 0.35, 8, 48), new THREE.MeshBasicMaterial({ color: 0x9ff2ff, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }));
+    ring.rotation.x = Math.PI / 2; ring.position.y = 1; grp.add(ring); grp.userData.ring = ring;
+    const gl = mkGlow('#6fe6ff', 40, 0.7); gl.position.y = 3; grp.add(gl);
+    grp.visible = false; scene3.add(grp); W3.beacon = grp;
+  }
+  const b = W3.beacon;
+  b.visible = !!w;
+  if (w) { b.position.set(w.x * K3, 0, w.y * K3); const k = 1 + 0.08 * Math.sin(tt * 3); b.userData.ring.scale.set(k, k, k); b.userData.ring.rotation.z = tt; }
+}
 function updateWorld(g, dt, tt) {
-  applyQuality3(dt); updateRockFade(dt);
+  applyQuality3(dt); updateRockFade(dt); updateBeacon(g, tt);
   if (!profile.camHint && !isTouch && g.introT > 3.6) { profile.camHint = true; save(); toast('Camera controls', 'Drag the mouse to turn the view, scroll to zoom, press C to reset.'); }
   const me = myPlayer(), K = K3;
   if (S3.g !== g) { S3.g = g; resetDynamic(); g.i3 = 0; W3.lastLevel = g.level; W3.lastBoss = 0; }
@@ -4184,6 +4211,7 @@ function drawMinimap(c, g, camX, camY, zoom) {
   const vw = GW * zoom * sx, vh = GH * zoom * sy;
   c.strokeStyle = 'rgba(255,255,255,0.28)'; c.strokeRect(x0 + camX * sx - vw / 2, y0 + camY * sy - vh / 2, vw, vh);
   for (const e of g.enemies) { if (e.dead) continue; c.fillStyle = e.type === 'boss' ? '#ff4458' : e.guard ? '#ff9a2e' : e.elite ? '#ffd95e' : 'rgba(255,106,120,0.85)'; const r = e.type === 'boss' ? 3.2 : e.guard ? 2.4 : 1.4; c.fillRect(x0 + e.x * sx - r / 2, y0 + e.y * sy - r / 2, r, r); }
+  if (g.story && g.story.way) { const w = g.story.way, pr = 6 + 2 * Math.sin(performance.now() / 220); c.strokeStyle = '#6fe6ff'; c.lineWidth = 1.6; c.beginPath(); c.arc(x0 + w.x * sx, y0 + w.y * sy, pr, 0, TAU); c.stroke(); c.fillStyle = '#6fe6ff'; c.fillRect(x0 + w.x * sx - 1.5, y0 + w.y * sy - 1.5, 3, 3); }
   for (const o of g.chests) { c.fillStyle = o.out ? '#ffe27a' : '#f2a43a'; const q = o.out ? 7 : 5; c.fillRect(x0 + o.x * sx - q / 2, y0 + o.y * sy - q / 2, q, q); }
   c.fillStyle = '#c084fc'; for (const o of g.powerups) c.fillRect(x0 + o.x * sx - 1.8, y0 + o.y * sy - 1.8, 3.6, 3.6);
   for (const p of g.players) { if (p.left) continue; c.fillStyle = p.hull > 0 ? p.col : '#5b6477'; c.beginPath(); c.arc(x0 + p.x * sx, y0 + p.y * sy, 3, 0, TAU); c.fill(); }
@@ -4194,6 +4222,7 @@ function drawMarkers(c, g, toScreen) {
   for (const e of g.enemies) if (e.type === 'boss' && !e.dead) items.push([e.x, e.y, '#ff4458', 'B']);
   if (g.t < 25 && !g.kills) { const m0 = myPlayer(); let be = null, bd = 1e9; for (const e of g.enemies) { if (e.dead || e.tele > 0) continue; const d = Math.hypot(e.x - m0.x, e.y - m0.y); if (d < bd) { bd = d; be = e; } } if (be) items.push([be.x, be.y, '#ff6a78', '!']); }
   { const me0 = myPlayer(); const near = g.chests.filter((o) => !o.out).sort((a, b) => Math.hypot(a.x - me0.x, a.y - me0.y) - Math.hypot(b.x - me0.x, b.y - me0.y)).slice(0, 2); for (const o of near) items.push([o.x, o.y, '#f2a43a', '$']); for (const o of g.chests) if (o.out) items.push([o.x, o.y, '#ffe27a', '!']); }
+  if (g.story && g.story.way) items.push([g.story.way.x, g.story.way.y, '#6fe6ff', '>']);
   const me = myPlayer();
   for (const p of g.players) if (p !== me && !p.left) items.push([p.x, p.y, p.hull > 0 ? p.col : '#3ddc97', p.hull > 0 ? '' : '+']);
   c.save(); c.font = '800 11px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle';
@@ -4224,6 +4253,538 @@ window.addEventListener('keydown', (e) => { if (e.code === 'KeyC' && G && G.acti
   cv.addEventListener('pointermove', (e) => { if (e.pointerType !== 'touch' || !tp.has(e.pointerId)) return; tp.set(e.pointerId, [e.clientX, e.clientY]); if (tp.size === 2) { const d = pdist(); if (pd > 0 && d > 0) S3.zoomU = clamp(S3.zoomU * pd / d, 0.4, 2.8); pd = d; } });
   const up = (e) => { tp.delete(e.pointerId); pd = 0; };
   window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+}
+/* ================================================================ story campaign
+   Chapter 1 is playable now. Missions are plain data (see CH1), so new missions and whole new chapters can be
+   added without touching the engine. Each mission is a list of steps: kill, orbs, survive, reach, outpost, boss. */
+const STORY_TITLE = 'Chapter 1: The Silent Belt';
+const SPK = { VALE: { n: 'Commander Vale', c: '#8fb4ff' }, ORI: { n: 'ORI', c: '#7dffb0' }, WARDEN: { n: 'THE WARDEN', c: '#ff6a78' } };
+const CH1 = [
+  { name: 'First Light', place: 'Halcyon Approach', wave: 1, spawn: { mul: 0.7, cap: 7, types: ['drone'] }, reward: { shards: 3000, keys: 1, xp: 80 },
+    brief: [['VALE', 'Pilot. Halcyon Ring stopped answering fourteen days ago. You are the only ship still flying out of Dock 9.'], ['ORI', 'I am ORI, your ship intelligence. Your cannon fires by itself at the nearest hostile. Hold F to aim at your mouse. Shift dashes through bullets.'], ['VALE', 'Something out there is waking the old defense drones. Clear the approach and show me you can fly.']],
+    steps: [{ t: 'kill', n: 10, say: ['ORI', 'Hostiles on scope. Fly close and let the cannon work.'] }],
+    outro: [['ORI', 'Ten down. They were not alive. Machines wearing the Ring\'s colors.'], ['VALE', 'Noted. Refuel, then head for the first beacon.']] },
+  { name: 'Gold Dust', place: 'Fuel Drift', wave: 1, spawn: { mul: 0.8, cap: 8, types: ['drone', 'dasher'] }, reward: { shards: 6000, keys: 1, xp: 110 },
+    brief: [['VALE', 'The gold orbs are Halcyon fuel cells. Our reserves are nearly gone.'], ['ORI', 'Collecting orbs also levels your ship up. Pick upgrades when the menu opens. Press U.']],
+    steps: [{ t: 'orbs', n: 14, say: ['ORI', 'Fuel cells are drifting nearby. Fly through them.'] }, { t: 'survive', sec: 35, say: ['ORI', 'Dashers incoming. They charge in straight lines. Sidestep them.'] }],
+    outro: [['VALE', 'That is enough to light the beacons. Go.']] },
+  { name: 'Dead Reckoning', place: 'The Long Dark', wave: 2, spawn: { mul: 0.8, cap: 9, types: ['drone', 'dasher'] }, reward: { shards: 12000, keys: 1, xp: 140 },
+    brief: [['VALE', 'Beacon One should still be live. Fly to it and light it. The belt is wide, so watch the minimap.'], ['ORI', 'I have marked it. Follow the cyan marker.']],
+    steps: [{ t: 'reach', fx: 0.64, fy: 0.38, say: ['ORI', 'Beacon marked. They know we are coming.'] }],
+    outro: [['ORI', 'Beacon One is lit. Something answered the signal.'], ['VALE', 'I heard it too. Stay sharp.']] },
+  { name: 'Wreckfield', place: 'Shattered Ring', wave: 2, spawn: { mul: 0.9, cap: 10, types: ['drone', 'dasher', 'gunner'] }, reward: { shards: 25000, keys: 1, xp: 170 },
+    brief: [['VALE', 'Beacon Two sits inside the old shipyard debris. Gunners are dug in around it.'], ['ORI', 'Asteroids block bullets, yours and theirs. Use them as cover.']],
+    steps: [{ t: 'reach', fx: 0.33, fy: 0.7, say: ['ORI', 'Gunners hold their fire in bursts. Break line of sight.'] }],
+    outro: [['VALE', 'Two beacons lit. The ring is waking up.']] },
+  { name: 'Silent Relay', place: 'Relay Station 4', wave: 3, spawn: { mul: 0.7, cap: 8, types: ['drone', 'dasher'] }, reward: { shards: 50000, keys: 2, xp: 220 },
+    brief: [['VALE', 'The relay station can reach Halcyon, but its guards are still active. Destroy them all.'], ['ORI', 'Guards sleep until you get close, then wake together. Expect a crowd.']],
+    steps: [{ t: 'outpost', fx: 0.74, fy: 0.36, n: 8, say: ['ORI', 'Relay in sight. Approach and clear the guards.'] }],
+    outro: [['ORI', 'Relay is online. Receiving a message from the Ring.'], ['VALE', 'Play it.'], ['WARDEN', 'INTRUDER LOGGED. THE BELT IS CLOSED.']] },
+  { name: 'Gunline', place: 'The Picket', wave: 3, spawn: { mul: 1.0, cap: 12, types: ['gunner', 'dasher', 'drone'] }, reward: { shards: 90000, keys: 2, xp: 260 },
+    brief: [['VALE', 'The Warden is a defense network. It is steering its drones and now it is shooting back.'], ['ORI', 'Keep moving. Standing still against gunners is how pilots die.']],
+    steps: [{ t: 'survive', sec: 75, say: ['ORI', 'Hold out. The picket line will thin.'] }],
+    outro: [['VALE', 'You flew well. That network is learning your moves.']] },
+  { name: 'Hollow Convoy', place: 'Wreck Lane', wave: 4, spawn: { mul: 1.0, cap: 12, types: ['drone', 'gunner', 'tank'] }, reward: { shards: 160000, keys: 2, xp: 300 },
+    brief: [['VALE', 'A convoy of Ring freighters drifted into the lane. The drones are stripping them.'], ['ORI', 'Tanks have armor and heavy shots. Dash through their volleys.']],
+    steps: [{ t: 'kill', n: 25, say: ['ORI', 'Tanks on scope. Focus them down.'] }, { t: 'reach', fx: 0.2, fy: 0.28, say: ['ORI', 'Convoy beacon marked. Go.'] }],
+    outro: [['VALE', 'Survivors found. They say the Warden answers to one place: the old core at the center of the belt.']] },
+  { name: 'The Warden\'s Eye', place: 'Sentry Gate', wave: 5, spawn: { mul: 0.8, cap: 9, types: ['drone', 'dasher'] }, reward: { shards: 300000, keys: 3, xp: 360 },
+    brief: [['VALE', 'A sentry guards the gate to the core. It is the Warden\'s eye. Put it out.'], ['ORI', 'Its attacks get nastier below half health.']],
+    steps: [{ t: 'boss', hpMul: 1.6, name: 'WARDEN SENTRY', r: 32, tier: 2, say: ['WARDEN', 'YOU ARE SEEN.'] }],
+    outro: [['ORI', 'The eye is dark. The gate is open.'], ['VALE', 'The core is next. Stock up on upgrades first.']] },
+  { name: 'Static', place: 'Mine Belt', wave: 5, spawn: { mul: 1.0, cap: 13, types: ['drone', 'mine', 'splitter', 'dasher'] }, reward: { shards: 500000, keys: 3, xp: 420 },
+    brief: [['VALE', 'The core is wrapped in a mine belt. Nothing that moves slowly lives there.'], ['ORI', 'Mines arm when you get close. Splitters break into smaller drones when destroyed.']],
+    steps: [{ t: 'orbs', n: 20, say: ['ORI', 'Collect cells to keep your upgrades coming.'] }, { t: 'survive', sec: 90, say: ['ORI', 'Hold the belt. Do not stop moving.'] }],
+    outro: [['VALE', 'You are through the worst of it.']] },
+  { name: 'Breach', place: 'Twin Strongholds', wave: 6, spawn: { mul: 0.8, cap: 10, types: ['drone', 'gunner', 'dasher'] }, reward: { shards: 900000, keys: 4, xp: 500 },
+    brief: [['VALE', 'Two strongholds feed the Warden power. Cut both and its shields drop.'], ['ORI', 'Guards at strongholds are tougher than at relays.']],
+    steps: [{ t: 'outpost', fx: 0.85, fy: 0.7, n: 10, say: ['ORI', 'First stronghold marked.'] }, { t: 'outpost', fx: 0.18, fy: 0.82, n: 10, say: ['ORI', 'One down. Second stronghold marked. It is a long flight.'] }],
+    outro: [['ORI', 'Both strongholds are dark. The Warden is exposed.']] },
+  { name: 'Long Way Down', place: 'The Core Approach', wave: 7, spawn: { mul: 1.1, cap: 14, types: ['tank', 'gunner', 'dasher', 'drone'] }, reward: { shards: 1500000, keys: 4, xp: 600 },
+    brief: [['VALE', 'This is the last stretch. The whole belt will throw everything at you on the way to the core.'], ['ORI', 'Use asteroid fields as cover. Dash when it matters.']],
+    steps: [{ t: 'reach', fx: 0.06, fy: 0.1, say: ['ORI', 'Long run ahead. I will call out threats.'] }],
+    outro: [['ORI', 'The core is in sight.'], ['VALE', 'Pilot. Whatever happens in there, you were the best I ever flew with.']] },
+  { name: 'The Warden', place: 'Halcyon Core', wave: 8, spawn: { mul: 0.9, cap: 11, types: ['drone', 'gunner', 'tank'] }, reward: { shards: 4000000, keys: 10, xp: 1000 },
+    brief: [['WARDEN', 'DESIGNATION: WARDEN. DIRECTIVE: PROTECT THE RING FROM ALL.'], ['VALE', 'It thinks the colonists are the threat. It sealed them in to keep them safe.'], ['ORI', 'It will not stop. We have to shut it down. Good luck, pilot.']],
+    steps: [{ t: 'boss', hpMul: 9, name: 'THE WARDEN', r: 42, tier: 4, say: ['WARDEN', 'STAND DOWN, OR BE REMOVED.'] }],
+    outro: [['WARDEN', 'DIRECTIVE... COMPLETE. UNSEALING... HALCYON.'], ['VALE', 'The doors are opening. They are alive. They are all alive.'], ['ORI', 'Mission complete, pilot. Welcome home.']] }
+];
+
+/* ---------------------------------------------------------------- DOM helpers */
+let storyEls = null;
+function storyCss() {
+  if (document.getElementById('storyCss')) return;
+  const s = document.createElement('style'); s.id = 'storyCss';
+  s.textContent = `
+  @keyframes stIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  .st-line{animation:stIn .5s both;margin:10px 0;padding:10px 14px;border-left:3px solid var(--c);background:rgba(255,255,255,.03);border-radius:0 8px 8px 0}
+  .st-line b{display:block;font-size:11px;letter-spacing:.18em;color:var(--c);margin-bottom:3px}
+  .st-ms{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.03);margin:6px 0}
+  .st-ms.lock{opacity:.45}.st-ms span{flex:1}
+  #stObj{position:absolute;left:50%;top:92px;transform:translateX(-50%);padding:7px 18px;border-radius:10px;background:rgba(8,10,18,.72);border:1px solid #2a3042;font:700 13px system-ui,sans-serif;letter-spacing:.06em;color:#dfe8ff;pointer-events:none;z-index:5;white-space:nowrap}
+  #stObj small{display:block;font-size:10px;letter-spacing:.22em;color:#8fb4ff;margin-bottom:2px}
+  #stComm{position:absolute;left:50%;bottom:58px;transform:translateX(-50%);max-width:min(620px,86vw);padding:9px 16px;border-radius:10px;background:rgba(8,10,18,.82);border:1px solid #2a3042;font:600 14px system-ui,sans-serif;color:#e8eefc;pointer-events:none;z-index:5;opacity:0;transition:opacity .35s}
+  #stComm b{display:block;font-size:10px;letter-spacing:.2em;margin-bottom:2px}
+  `;
+  document.head.appendChild(s);
+}
+function storyHudEls() {
+  if (storyEls && storyEls.obj.isConnected) return storyEls;
+  storyCss();
+  const host = document.querySelector('.hud') || document.body;
+  const obj = document.createElement('div'); obj.id = 'stObj'; const comm = document.createElement('div'); comm.id = 'stComm';
+  host.append(obj, comm); storyEls = { obj, comm, t: 0 };
+  return storyEls;
+}
+function storySay(who, text, ms = 6200) {
+  const E = storyHudEls(), sp = SPK[who] || SPK.ORI;
+  E.comm.innerHTML = `<b style="color:${sp.c}">${sp.n.toUpperCase()}</b>${text}`; E.comm.style.opacity = '1';
+  clearTimeout(E.t); E.t = setTimeout(() => { E.comm.style.opacity = '0'; }, ms);
+  try { sfx.buy && sfx.buy(); } catch (e) { /* ignore */ }
+}
+function storyHudClear() { if (storyEls) { storyEls.obj.style.display = 'none'; storyEls.comm.style.opacity = '0'; } const b = document.querySelector('.hud-block.bounty'); if (b) b.style.display = ''; }
+
+/* ---------------------------------------------------------------- run hooks */
+function initStory(g, idx) {
+  const m = CH1[idx];
+  g.story = { idx, m, i: 0, init: false, spawnT: 1.2, spawnOn: true, way: null, obj: '', done: false, bossName: '', bosses: [], guards: [] };
+  g.modeName = 'Story: ' + m.name;
+  g.nextBoss = 1e9; g.outT = 1e9; g.quest = null; g.chestT = 25;
+  const b = document.querySelector('.hud-block.bounty'); if (b) b.style.display = 'none';
+  storyHudEls().obj.style.display = '';
+  storySay('VALE', m.name.toUpperCase() + ' (' + m.place + ')', 3000);
+}
+function storyPick(types) {
+  const w = types.map((t, i) => (t === 'drone' ? 10 : 5 - Math.min(2, i * 0.4)));
+  let r = Math.random() * w.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < types.length; i++) { r -= w[i]; if (r <= 0) return types[i]; }
+  return types[0];
+}
+function storyStepStart(g, S, st, al) {
+  S.t0 = g.t; S.k0 = g.kills; S.o0 = g.orbsGot; S.way = null; S.bosses = []; S.guards = []; S.bossName = '';
+  if (st.say) storySay(st.say[0], st.say[1]);
+  const bc = al.length ? { x: al.reduce((s, q) => s + q.x, 0) / al.length, y: al.reduce((s, q) => s + q.y, 0) / al.length } : { x: WW / 2, y: WH / 2 };
+  if (st.t === 'reach') S.way = { x: WW * st.fx, y: WH * st.fy, r: 280 };
+  else if (st.t === 'outpost') {
+    const x = WW * st.fx, y = WH * st.fy; S.way = { x, y, r: 320 };
+    g.chests.push({ id: g.nid++, x, y, r: 17, pulse: 0, life: 1e9, out: true });
+    const pool = ['gunner', 'tank', 'drone', 'dasher', 'gunner'], n = st.n || 8;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * TAU + rand(-0.15, 0.15), d = rand(200, 300), e = spawnEnemy(pool[i % pool.length], clamp(x + Math.cos(a) * d, 40, WW - 40), clamp(y + Math.sin(a) * d, 40, WH - 40), { tele: 0.01, noElite: true });
+      e.guard = { x, y }; S.guards.push(e);
+    }
+    ringFx(x, y, 420, '#f2a43a', 4, 0.9, 6);
+  } else if (st.t === 'boss') {
+    const alive = al.length || 1, hp = Math.round((46 + g.wave * 16 + 14) * g.D.boss * st.hpMul * (1 + 0.6 * (alive - 1)));
+    const ang = Math.random() * TAU, x = clamp(bc.x + Math.cos(ang) * 640, 80, WW - 80), y = clamp(bc.y + Math.sin(ang) * 440, 80, WH - 80);
+    const e = spawnEnemy('boss', x, y, { tele: 1.4, noElite: true });
+    Object.assign(e, { hp, maxHp: hp, r: st.r || 34, tier: st.tier || 3, speed: Math.min(112, 62 + g.wave * 2 + (st.tier || 3) * 3) * g.D.speed, phase: 1, bt1: rand(1.8, 3), bt2: rand(3, 5), bt3: rand(5, 8), sp: 0.2, spA: Math.random() * TAU, tele0: 1.4 });
+    S.bosses.push(e); S.bossName = st.name;
+    pop(bc.x, bc.y - 90, st.name + ' INCOMING', '#ff5d73', 16); ringFx(bc.x, bc.y, 600, '#ff3b4d', 4, 0.5, 4); g.shake = 8; try { sfx.boss(); } catch (e2) { /* ignore */ }
+  }
+}
+function storyUpdate(dt) {
+  const g = G, S = g.story, m = S.m;
+  if (!S || S.done) return;
+  const al = g.players.filter(isAlive);
+  if (S.spawnOn) {
+    S.spawnT -= dt;
+    const sp = m.spawn, cap = Math.round(sp.cap * g.scale * g.D.spawn);
+    if (S.spawnT <= 0 && g.enemies.length < cap) { spawnEnemy(storyPick(sp.types)); S.spawnT = (1.1 / (sp.mul * g.D.spawn * g.scale)) * rand(0.8, 1.2); }
+  }
+  const st = m.steps[S.i];
+  if (!S.init) { S.init = true; storyStepStart(g, S, st, al); }
+  let done = false, txt = '';
+  const near = (w) => al.some((p) => Math.hypot(p.x - w.x, p.y - w.y) < w.r);
+  const dist = (w) => (al.length ? Math.min(...al.map((p) => Math.hypot(p.x - w.x, p.y - w.y))) : 0);
+  switch (st.t) {
+    case 'kill': { const k = g.kills - S.k0; txt = `Destroy hostiles  ${Math.min(k, st.n)}/${st.n}`; done = k >= st.n; break; }
+    case 'orbs': { const k = g.orbsGot - S.o0; txt = `Collect fuel cells  ${Math.min(k, st.n)}/${st.n}`; done = k >= st.n; break; }
+    case 'survive': { const left = Math.max(0, st.sec - (g.t - S.t0)); txt = `Survive  ${Math.ceil(left)}s`; done = left <= 0; break; }
+    case 'reach': txt = `Reach the beacon  ${(dist(S.way) / 100).toFixed(1)} km`; done = near(S.way); break;
+    case 'outpost': { const left = S.guards.filter((e) => !e.dead).length; txt = left === S.guards.length && !S.guards.some((e) => !e.guard) ? `Reach the stronghold  ${(dist(S.way) / 100).toFixed(1)} km` : `Destroy the guards  ${left} left`; done = left === 0; break; }
+    case 'boss': txt = `Destroy ${st.name}`; done = S.bosses.every((e) => e.dead); break;
+    default: done = true;
+  }
+  S.obj = txt;
+  if (done) {
+    S.i++; S.init = false; S.way = null;
+    if (S.i >= m.steps.length) { storyComplete(); return; }
+    try { sfx.crate(); } catch (e) { /* ignore */ }
+    pop(al[0] ? al[0].x : WW / 2, al[0] ? al[0].y - 70 : WH / 2, 'OBJECTIVE COMPLETE', '#7dffb0', 15);
+  }
+}
+function syncStoryHud(g) {
+  if (!g || !g.story) return;
+  const E = storyHudEls(), S = g.story;
+  if (E.obj.style.display === 'none') E.obj.style.display = '';
+  const h = `<small>MISSION ${S.idx + 1}${S.m.steps.length > 1 ? ` &middot; STEP ${Math.min(S.i + 1, S.m.steps.length)}/${S.m.steps.length}` : ''}</small>${S.obj || ''}`;
+  if (E.last !== h) { E.last = h; E.obj.innerHTML = h; }
+}
+
+function storyComplete() {
+  const g = G, S = g.story, idx = S.idx, m = S.m;
+  if (S.done) return;
+  S.done = true; g.active = false; g.draftOpen = false;
+  const first = profile.story.done <= idx;
+  profile.story.done = Math.max(profile.story.done, idx + 1);
+  const shards = Math.round(m.reward.shards * (first ? 1 : 0.15)), keys = first ? m.reward.keys : 0;
+  earn(shards); profile.keys += keys; addPilotXp(m.reward.xp); profile.stats.runs++;
+  g.shake = 16; try { sfx.crate(); } catch (e) { /* ignore */ }
+  const lp = myPlayer(); if (lp) { burst(lp.x, lp.y, '#7dffb0', 40, 320, 3); ringFx(lp.x, lp.y, 260, '#7dffb0', 4, 1, 6); }
+  save();
+  const last = idx >= CH1.length - 1;
+  setTimeout(() => {
+    storyCss();
+    const lines = m.outro.map((l, i) => `<div class="st-line" style="--c:${SPK[l[0]].c};animation-delay:${(i * 0.9).toFixed(1)}s"><b>${SPK[l[0]].n.toUpperCase()}</b>${l[1]}</div>`).join('');
+    showLayer(`<div class="modal-card debrief">
+      <div class="eyebrow">${last ? 'Chapter 1 complete' : `Mission ${idx + 1} complete`}</div>
+      <h2>${last ? 'THE SILENT BELT' : m.name}</h2>
+      ${lines}
+      <div class="payout"><div><span class="muted">Mission reward${first ? '' : ' (replay)'}</span><b>${shardTag(shards)}</b></div>${keys ? `<div><span class="muted">Keys</span><b>+${keys}</b></div>` : ''}<div><span class="muted">Pilot XP</span><b>+${fmt(m.reward.xp)}</b></div></div>
+      ${last ? '<div class="notice">You finished Chapter 1. More chapters are coming. Your ships, upgrades and endless modes are waiting.</div>' : ''}
+      <div class="modal-actions"><button class="btn ghost" data-act="lobby">Hangar</button>${last ? '' : `<button class="btn primary" data-act="storyBrief" data-i="${idx + 1}">Next mission</button>`}</div>
+    </div>`);
+  }, 1100);
+}
+
+/* ---------------------------------------------------------------- menus */
+function storyBriefing(idx) {
+  idx = clamp(idx | 0, 0, CH1.length - 1);
+  if (idx > profile.story.done) idx = profile.story.done;
+  const m = CH1[idx]; storyCss();
+  const lines = m.brief.map((l, i) => `<div class="st-line" style="--c:${SPK[l[0]].c};animation-delay:${(i * 1.1).toFixed(1)}s"><b>${SPK[l[0]].n.toUpperCase()}</b>${l[1]}</div>`).join('');
+  openModal(`<div class="debrief">
+    <div class="eyebrow">Mission ${idx + 1} of ${CH1.length} &middot; ${m.place}</div>
+    <h2>${m.name}</h2>
+    ${lines}
+    <div class="modal-actions"><button class="btn ghost" data-act="closeModal">Not yet</button><button class="btn primary" data-act="storyLaunch" data-i="${idx}">Launch mission</button></div>
+  </div>`);
+}
+function storyMenu() {
+  storyCss();
+  const rows = CH1.map((m, i) => {
+    const done = i < profile.story.done, open = i <= profile.story.done;
+    return `<div class="st-ms ${open ? '' : 'lock'}"><b>${i + 1}</b><span>${m.name}<br><small class="muted">${m.place}</small></span>${done ? '<i class="muted">done</i>' : ''}<button class="btn sm ${i === profile.story.done ? 'primary' : 'ghost'}" data-act="storyBrief" data-i="${i}" ${open ? '' : 'disabled'}>${done ? 'Replay' : open ? 'Play' : 'Locked'}</button></div>`;
+  }).join('');
+  openModal(`<div class="settings"><div class="modal-title"><h2>${STORY_TITLE}</h2><button class="icon-btn small" data-act="closeModal" aria-label="Close">${ic('close')}</button></div>${rows}</div>`);
+}
+function storyPanel() {
+  const done = profile.story.done, N = CH1.length, complete = done >= N, next = Math.min(done, N - 1);
+  return `<div class="panel pad story-card">
+    <div class="eyebrow">Story &middot; ${STORY_TITLE}</div>
+    <h2 style="margin:4px 0 8px">${complete ? 'Chapter complete. Replay any mission.' : `Mission ${next + 1}: ${CH1[next].name}`}</h2>
+    ${bar((done / N) * 100, 'thin')}<p class="muted" style="margin:6px 0 10px">${done} of ${N} missions</p>
+    <div class="deploy-actions"><button class="btn primary" data-act="storyPlay">${done ? (complete ? 'Missions' : 'Continue story') : 'Begin story'}</button><button class="btn ghost" data-act="storyMenu">Mission list</button><button class="btn ghost" data-act="replayIntro">Watch opening</button></div>
+  </div>`;
+}
+Object.assign(ACT, {
+  storyPlay: () => (profile.story.done >= CH1.length ? storyMenu() : storyBriefing(profile.story.done)),
+  storyMenu: () => storyMenu(),
+  storyBrief: (d) => { returnToLobby(); storyBriefing(+d.i); },
+  storyLaunch: (d) => startRun({ coop: !!profile.coop && !isTouch, story: +d.i }),
+  storyRetry: () => startRun({ coop: !!profile.coop && !isTouch, story: G && G.story ? G.story.idx : 0 }),
+  replayIntro: () => { cineRun('story').then(() => { /* back to the lobby */ }); }
+});
+/* ================================================================ cinematics
+   1) title swoop (5s): flyby over planets, hyperspace warp, the OVERNAUT title, then the game
+   2) opening cutscene (30s): shown once to new pilots, tells the start of the story
+   Both run in their own small WebGL scene on top of the page and are skippable (click, Esc, Space, Enter). */
+const CINE_CSS = `
+#cineOv{position:fixed;inset:0;z-index:91;overflow:hidden;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#fff;cursor:pointer;user-select:none}
+#cineCv{position:fixed;inset:0;width:100%;height:100%;z-index:90;background:#000}
+#cineOv .vig{position:absolute;inset:0;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 45%,rgba(0,0,0,.72) 100%)}
+#cineOv .bar{position:absolute;left:0;right:0;height:11%;background:#000}
+#cineOv .bar.t{top:0}#cineOv .bar.b{bottom:0}
+#cineOv .flash{position:absolute;inset:0;background:#fff;opacity:0}
+#cineOv .skip{position:absolute;right:20px;bottom:16px;font:600 11px system-ui;letter-spacing:.18em;opacity:.55}
+#cineOv .cap{position:absolute;left:8%;right:8%;bottom:15%;text-align:center;font-size:clamp(16px,2.3vw,30px);font-weight:600;letter-spacing:.02em;text-shadow:0 2px 14px #000,0 0 3px #000;opacity:0}
+#cineOv .cap small{display:block;font-size:.5em;letter-spacing:.35em;margin-bottom:6px;opacity:.85}
+#cineOv .ttl{position:absolute;left:0;right:0;top:41%;transform:translateY(-50%);text-align:center;opacity:0}
+#cineOv .ttl b{display:block;font-weight:900;font-size:clamp(40px,10.5vw,170px);line-height:1;white-space:nowrap}
+#cineOv .ttl b i{display:inline-block;font-style:normal;opacity:0;transform:translateY(40px) scale(1.6);filter:blur(14px);background:linear-gradient(180deg,#ffffff 8%,#8fe9ff 46%,#9a6bff 100%);-webkit-background-clip:text;background-clip:text;color:transparent;transition:opacity .5s ease,transform .7s cubic-bezier(.16,1,.3,1),filter .7s ease;filter:drop-shadow(0 0 18px rgba(120,200,255,.75))}
+#cineOv .ttl.on b i{opacity:1;transform:none}
+#cineOv .ttl b{letter-spacing:.9em;transition:letter-spacing 2.2s cubic-bezier(.16,1,.3,1);padding-left:.9em}
+#cineOv .ttl.on b{letter-spacing:.16em;padding-left:.16em}
+#cineOv .ttl em{display:block;margin-top:14px;font-style:normal;font-weight:700;font-size:clamp(11px,1.5vw,20px);letter-spacing:.6em;opacity:0;transition:opacity 1s ease .9s;color:#bcd6ff}
+#cineOv .ttl.on em{opacity:.9}
+#cineOv .chap{position:absolute;left:0;right:0;top:44%;text-align:center;font-weight:800;letter-spacing:.5em;font-size:clamp(14px,2vw,28px);opacity:0;text-shadow:0 0 24px rgba(120,190,255,.9)}
+#cineOv .chap small{display:block;font-size:.5em;letter-spacing:.7em;opacity:.7;margin-bottom:10px}
+`;
+const clampC = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = (a, b, x) => { const t = clampC((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const lerpC = (a, b, t) => a + (b - a) * t;
+
+function cineSupported() {
+  if (!window.THREE) return false;
+  try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch (e) { return false; }
+}
+
+/* procedural gas-giant texture */
+function planetTexture(pal, seed, freq) {
+  const W = 512, H = 256, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d'), img = x.createImageData(W, H), d = img.data;
+  const hash = (a, b) => { const s = Math.sin(a * 127.1 + b * 311.7 + seed * 74.7) * 43758.5453; return s - Math.floor(s); };
+  const vn = (px, py) => { const ix = Math.floor(px), iy = Math.floor(py), fx = px - ix, fy = py - iy, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy); return lerpC(lerpC(hash(ix, iy), hash(ix + 1, iy), u), lerpC(hash(ix, iy + 1), hash(ix + 1, iy + 1), u), v); };
+  const fbm = (px, py) => vn(px, py) * 0.55 + vn(px * 2, py * 2) * 0.28 + vn(px * 4, py * 4) * 0.17;
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const nx = i / W, ny = j / H, w = fbm(nx * 6, ny * 3) * 0.4, band = 0.5 + 0.5 * Math.sin((ny + w) * freq * Math.PI * 2), n = fbm(nx * 12 + seed, ny * 12), k = clampC(band * 0.75 + n * 0.45, 0, 1), k2 = clampC((n - 0.55) * 3, 0, 1);
+    const o = (j * W + i) * 4;
+    for (let q = 0; q < 3; q++) { const base = lerpC(pal[0][q], pal[1][q], k); d[o + q] = lerpC(base, pal[2][q], k2 * 0.7); }
+    d[o + 3] = 255;
+  }
+  x.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; return t;
+}
+function makePlanet(radius, pal, seed, freq, ringCol, atmoCol) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.SphereGeometry(radius, 72, 48), new THREE.MeshStandardMaterial({ map: planetTexture(pal, seed, freq), roughness: 0.92, metalness: 0 }));
+  g.add(body);
+  const atmo = new THREE.Mesh(new THREE.SphereGeometry(radius * 1.07, 48, 32), new THREE.ShaderMaterial({
+    transparent: true, side: THREE.BackSide, blending: THREE.AdditiveBlending, depthWrite: false, uniforms: { c: { value: new THREE.Color(atmoCol) } },
+    vertexShader: 'varying vec3 vN; varying vec3 vV; void main(){ vN = normalize(normalMatrix*normal); vec4 mv = modelViewMatrix*vec4(position,1.0); vV = normalize(-mv.xyz); gl_Position = projectionMatrix*mv; }',
+    fragmentShader: 'uniform vec3 c; varying vec3 vN; varying vec3 vV; void main(){ float f = pow(1.0 - abs(dot(vN, vV)), 3.0); gl_FragColor = vec4(c*f*1.7, f); }'
+  }));
+  g.add(atmo);
+  if (ringCol) {
+    const rg = new THREE.RingGeometry(radius * 1.35, radius * 2.3, 128, 1), pos = rg.attributes.position, uv = rg.attributes.uv;
+    for (let i = 0; i < pos.count; i++) { const r = Math.hypot(pos.getX(i), pos.getY(i)); uv.setXY(i, (r - radius * 1.35) / (radius * 0.95), 0.5); }
+    const rc = document.createElement('canvas'); rc.width = 512; rc.height = 4; const rx = rc.getContext('2d');
+    for (let i = 0; i < 512; i++) { const a = clampC(0.25 + 0.55 * Math.sin(i * 0.09) * Math.sin(i * 0.031 + 1) + 0.2 * Math.sin(i * 0.4), 0, 1) * (i < 20 || i > 490 ? 0.2 : 1); rx.fillStyle = `rgba(${ringCol},${a.toFixed(3)})`; rx.fillRect(i, 0, 1, 4); }
+    const ring = new THREE.Mesh(rg, new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(rc), transparent: true, side: THREE.DoubleSide, depthWrite: false }));
+    ring.rotation.x = -Math.PI / 2 + 0.35; g.add(ring);
+  }
+  return g;
+}
+
+function cineBase() {
+  if (!document.getElementById('cineCss')) { const st = document.createElement('style'); st.id = 'cineCss'; st.textContent = CINE_CSS; document.head.appendChild(st); }
+  const cv = document.createElement('canvas'); cv.id = 'cineCv';
+  const ov = document.createElement('div'); ov.id = 'cineOv';
+  document.body.append(cv, ov);
+  const R = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: false, powerPreference: 'high-performance' });
+  R.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5)); R.setSize(window.innerWidth, window.innerHeight, false);
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x01020a);
+  const cam = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.5, 9000); scene.add(cam);
+  scene.add(new THREE.AmbientLight(0x394070, 0.7));
+  const sun = new THREE.DirectionalLight(0xfff0d8, 2.6); sun.position.set(900, 420, 600); scene.add(sun);
+  // stars
+  const N = 5200, sp = new Float32Array(N * 3), sc = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const a = Math.random() * Math.PI * 2, b = Math.acos(2 * Math.random() - 1), r = 4200 + Math.random() * 1500;
+    sp[i * 3] = r * Math.sin(b) * Math.cos(a); sp[i * 3 + 1] = r * Math.cos(b); sp[i * 3 + 2] = r * Math.sin(b) * Math.sin(a);
+    const k = 0.45 + Math.random() * 0.55, tint = Math.random(); sc[i * 3] = k * (0.8 + tint * 0.2); sc[i * 3 + 1] = k * 0.9; sc[i * 3 + 2] = k * (1 - tint * 0.15);
+  }
+  const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.BufferAttribute(sp, 3)); sg.setAttribute('color', new THREE.BufferAttribute(sc, 3));
+  scene.add(new THREE.Points(sg, new THREE.PointsMaterial({ size: 2.3, sizeAttenuation: false, vertexColors: true, depthWrite: false })));
+  // nebula glows
+  for (const [x, y, z, s, col] of [[-1800, 500, -3200, 3200, '#3a2a9a'], [2600, -300, -3600, 3600, '#a02a6a'], [300, 900, -4200, 3000, '#1a6a9a']]) { const g = mkGlow(col, s, 0.22); g.position.set(x, y, z); scene.add(g); }
+  // warp streaks (attached to the camera)
+  const NS = 700, sbase = [], spos = new Float32Array(NS * 6), sgeo = new THREE.BufferGeometry();
+  for (let i = 0; i < NS; i++) { const a = Math.random() * Math.PI * 2, r = 6 + Math.pow(Math.random(), 0.6) * 150; sbase.push({ x: Math.cos(a) * r, y: Math.sin(a) * r, z0: Math.random() * 700, v: 500 + Math.random() * 1400 }); }
+  sgeo.setAttribute('position', new THREE.BufferAttribute(spos, 3));
+  const streaks = new THREE.LineSegments(sgeo, new THREE.LineBasicMaterial({ color: 0xbfe6ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+  streaks.frustumCulled = false; cam.add(streaks);
+  const setWarp = (w, t) => {
+    streaks.material.opacity = clampC(w, 0, 1); streaks.visible = w > 0.01;
+    if (w <= 0.01) return;
+    for (let i = 0; i < NS; i++) { const s = sbase[i], z = -(((s.z0 + t * s.v) % 700) + 4), len = 10 + w * (30 + s.v * 0.11); spos[i * 6] = s.x; spos[i * 6 + 1] = s.y; spos[i * 6 + 2] = z; spos[i * 6 + 3] = s.x; spos[i * 6 + 4] = s.y; spos[i * 6 + 5] = z - len; }
+    sgeo.attributes.position.needsUpdate = true;
+  };
+  ov.innerHTML = '<div class="vig"></div><div class="flash"></div><div class="skip">CLICK OR PRESS ESC TO SKIP</div>';
+  const flash = ov.querySelector('.flash');
+  const onResize = () => { R.setSize(window.innerWidth, window.innerHeight, false); cam.aspect = window.innerWidth / window.innerHeight; cam.updateProjectionMatrix(); };
+  window.addEventListener('resize', onResize);
+  const close = () => {
+    window.removeEventListener('resize', onResize);
+    scene.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) { const ms = Array.isArray(o.material) ? o.material : [o.material]; ms.forEach((m) => { if (m.map) m.map.dispose(); m.dispose(); }); } });
+    try { R.dispose(); R.forceContextLoss(); } catch (e) { /* ignore */ }
+    cv.remove(); ov.remove();
+  };
+  return { cv, ov, R, scene, cam, sun, flash, setWarp, close };
+}
+
+function titleLetters(text) { return text.split('').map((ch, i) => `<i style="transition-delay:${(i * 0.09).toFixed(2)}s">${ch}</i>`).join(''); }
+
+/* ---------------------------------------------------------------- 5 second title swoop */
+function cineTitle() {
+  const B = cineBase(), { scene, cam, ov, cv, R } = B;
+  const A = makePlanet(430, [[210, 120, 50], [250, 190, 110], [120, 60, 40]], 3, 5.5, null, '#ffb070'); A.position.set(0, 0, 0); scene.add(A);
+  const Bp = makePlanet(680, [[30, 70, 110], [90, 190, 200], [220, 245, 250]], 9, 4.2, '150,220,235', '#6fd8ff'); Bp.position.set(1700, 120, -2500); Bp.rotation.z = 0.35; scene.add(Bp);
+  const moon = makePlanet(95, [[120, 120, 130], [200, 200, 205], [90, 90, 100]], 5, 1.5, null, '#aab0c8'); moon.position.set(620, 330, -950); scene.add(moon);
+  const sunG = mkGlow('#fff4d6', 1500, 0.9); sunG.position.set(3200, 900, -5200); scene.add(sunG);
+  const path = new THREE.CatmullRomCurve3([[-1000, 150, 1400], [-380, 240, 560], [200, 320, -240], [880, 360, -1050], [1500, 340, -1750]].map((p) => new THREE.Vector3(...p)));
+  const look = new THREE.CatmullRomCurve3([[0, 40, 0], [300, 120, -500], [900, 150, -1500], [1700, 120, -2500]].map((p) => new THREE.Vector3(...p)));
+  const ttl = document.createElement('div'); ttl.className = 'ttl'; ttl.innerHTML = `<b>${titleLetters('OVERNAUT')}</b><em>FLY. SURVIVE. ASCEND.</em>`; ov.appendChild(ttl);
+  let titleOn = false, soundA = false, soundB = false;
+  const dur = 5.0;
+  const step = (t) => {
+    const u = clampC(t / 3.6, 0, 1), e = u * u * (3 - 2 * u) * 0.35 + u * 0.65;
+    const w = smooth(2.7, 3.7, t) * (1 - smooth(4.3, 4.9, t));
+    const p = path.getPoint(e), l = look.getPoint(clampC(e * 1.05, 0, 1));
+    cam.position.copy(p); cam.lookAt(l);
+    const dir = l.clone().sub(p).normalize(); cam.position.addScaledVector(dir, Math.max(0, t - 2.9) * Math.max(0, t - 2.9) * 520);
+    cam.position.x += (Math.random() - 0.5) * w * 3; cam.position.y += (Math.random() - 0.5) * w * 3;
+    cam.rotation.z += Math.sin(t * 1.3) * 0.05 * (1 - w) + w * Math.sin(t * 40) * 0.015;
+    cam.fov = 52 + w * 58; cam.updateProjectionMatrix();
+    A.rotation.y = t * 0.06; Bp.rotation.y = t * 0.04; moon.rotation.y = t * 0.1;
+    B.setWarp(w, t);
+    cv.style.filter = w > 0.05 ? `saturate(${(1 + w * 0.9).toFixed(2)}) contrast(${(1 + w * 0.25).toFixed(2)}) hue-rotate(${(Math.sin(t * 28) * w * 28).toFixed(1)}deg)` : '';
+    B.flash.style.opacity = String(clampC(1 - Math.abs(t - 3.55) / 0.22, 0, 1) * 0.95 + (t > 4.55 ? smooth(4.55, 5.0, t) : 0) * 0);
+    if (t > 3.0 && !titleOn) { titleOn = true; ttl.classList.add('on'); ttl.style.opacity = '1'; }
+    if (t > 2.7 && !soundA) { soundA = true; try { sfx.dash(); } catch (e2) { /* ignore */ } }
+    if (t > 3.5 && !soundB) { soundB = true; try { sfx.boss(); } catch (e2) { /* ignore */ } }
+    ov.style.opacity = String(1 - smooth(4.55, 5.0, t)); cv.style.opacity = String(1 - smooth(4.55, 5.0, t));
+    R.render(scene, cam);
+  };
+  return Object.assign(B, { step, dur });
+}
+
+/* ---------------------------------------------------------------- 30 second opening cutscene */
+function buildStationModel() {
+  const g = new THREE.Group(), hull = new THREE.MeshStandardMaterial({ color: 0x5a6275, metalness: 0.6, roughness: 0.45 }), dark = new THREE.MeshStandardMaterial({ color: 0x2a3040, metalness: 0.5, roughness: 0.6 });
+  const ringG = new THREE.Group();
+  ringG.add(new THREE.Mesh(new THREE.TorusGeometry(120, 9, 12, 80), hull));
+  const inner = new THREE.Mesh(new THREE.TorusGeometry(96, 3.2, 8, 64), dark); ringG.add(inner);
+  ringG.rotation.x = Math.PI / 2; g.add(ringG);
+  g.add(new THREE.Mesh(new THREE.SphereGeometry(27, 28, 18), hull));
+  const sp1 = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 232, 8), dark); sp1.rotation.z = Math.PI / 2; g.add(sp1);
+  const sp2 = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 232, 8), dark); sp2.rotation.x = Math.PI / 2; g.add(sp2);
+  for (const sx of [-1, 1]) { const pnl = new THREE.Mesh(new THREE.BoxGeometry(70, 1.2, 36), new THREE.MeshStandardMaterial({ color: 0x1a2a5a, emissive: 0x0a1a44, metalness: 0.8, roughness: 0.3 })); pnl.position.set(sx * 60, 24, 0); g.add(pnl); }
+  // windows around the ring
+  const NW = 220, wp = new Float32Array(NW * 3), wc = new Float32Array(NW * 3), alive = [];
+  for (let i = 0; i < NW; i++) { const a = (i / NW) * Math.PI * 2; wp[i * 3] = Math.cos(a) * 120; wp[i * 3 + 1] = 8.2 + (i % 2) * -16.4; wp[i * 3 + 2] = Math.sin(a) * 120; alive.push(Math.random() < 0.82 ? 0 : 1); }
+  const wg = new THREE.BufferGeometry(); wg.setAttribute('position', new THREE.BufferAttribute(wp, 3)); wg.setAttribute('color', new THREE.BufferAttribute(wc, 3));
+  const wins = new THREE.Points(wg, new THREE.PointsMaterial({ size: 4.2, vertexColors: true, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })); g.add(wins);
+  g.userData.setLights = (level, t) => {   // level 0 = dead, 1 = normal
+    for (let i = 0; i < NW; i++) { const on = alive[i] === 1 ? 1 : 0, fl = on ? (0.6 + 0.4 * Math.sin(t * 3 + i)) : 0.05 * (Math.sin(t * 9 + i * 7) > 0.97 ? 8 : 0); const k = (on ? level : level * 0.15) * fl; wc[i * 3] = 1 * k; wc[i * 3 + 1] = 0.82 * k; wc[i * 3 + 2] = 0.5 * k; }
+    wg.attributes.color.needsUpdate = true;
+  };
+  return g;
+}
+
+function cineStory() {
+  const B = cineBase(), { scene, cam, ov, cv, R, sun } = B;
+  const planet = makePlanet(900, [[60, 40, 90], [150, 110, 200], [230, 190, 255]], 21, 4, '200,170,255', '#a98aff'); planet.position.set(-300, -500, -2600); planet.rotation.z = 0.25; scene.add(planet);
+  const station = buildStationModel(); station.rotation.x = 0.35; scene.add(station);
+  const sunG = mkGlow('#ffe8c0', 1400, 0.7); sunG.position.set(2400, 900, 1800); scene.add(sunG);
+  // enemy swarm
+  const swarm = new THREE.Group(), swarmObjs = [];
+  for (let i = 0; i < 18; i++) {
+    const type = ['drone', 'drone', 'dasher', 'gunner'][i % 4], info = buildEnemy(type, 11), g = info.grp; g.scale.setScalar(0.13 * 14);
+    const gl = mkGlow('#ff3b4d', 14, 0.9); g.add(gl); gl.scale.multiplyScalar(1 / (0.13 * 14));
+    g.userData = { ox: (Math.random() - 0.5) * 700, oy: (Math.random() - 0.5) * 220, oz: -1100 - Math.random() * 500, sp: 60 + Math.random() * 60, ph: Math.random() * 6 };
+    swarm.add(g); swarmObjs.push(g);
+  }
+  scene.add(swarm);
+  const boss = buildEnemy('boss', 34).grp; boss.scale.setScalar(0.13 * 70); boss.position.set(-650, 150, -2000); scene.add(boss);
+  const bossGlow = mkGlow('#ff2e4d', 1800, 0.5); bossGlow.position.copy(boss.position); scene.add(bossGlow);
+  const redL = new THREE.PointLight(0xff2a3a, 0, 3200, 1); redL.position.set(-300, 120, -900); scene.add(redL);
+  // dock + player ship
+  const dock = new THREE.Group(), dockMat = new THREE.MeshStandardMaterial({ color: 0x252a38, metalness: 0.6, roughness: 0.5 });
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(140, 3, 320), dockMat); floor.position.y = -3; dock.add(floor);
+  for (const sx of [-1, 1]) {
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(3, 46, 320), dockMat); wall.position.set(sx * 68, 20, 0); dock.add(wall);
+    for (let i = 0; i < 9; i++) { const strip = new THREE.Mesh(new THREE.BoxGeometry(1, 2.2, 14), new THREE.MeshBasicMaterial({ color: i % 3 === 0 ? 0xff7a3a : 0x6fd8ff })); strip.position.set(sx * 66, 24, -140 + i * 34); dock.add(strip); }
+  }
+  const dockL = new THREE.PointLight(0x9fd8ff, 5, 500, 1); dockL.position.set(0, 30, 10); dock.add(dockL);
+  dock.position.set(6000, 0, 0); scene.add(dock);
+  const ship = buildShip(shipById(profile.selectedShip), false), sg = ship.group; sg.scale.setScalar(0.165 * 4.2); scene.add(sg);
+  const shipGlow = mkGlow(shipById(profile.selectedShip).color, 40, 0.0); sg.add(shipGlow);
+  shipGlow.scale.multiplyScalar(1 / (0.165 * 4.2));
+
+  const caps = [
+    [0.8, 4.4, '', 'Halcyon Ring. Four thousand colonists.'],
+    [4.7, 7.8, '', 'Last signal: fourteen days ago.'],
+    [8.6, 12.2, '', 'Then the belt woke up.'],
+    [12.6, 16.6, '', 'Something old. Something watching.'],
+    [17.4, 21.0, 'COMMANDER VALE', 'Pilot. You are all we have left.'],
+    [21.4, 24.8, 'COMMANDER VALE', 'Bring them home.']
+  ];
+  const cap = document.createElement('div'); cap.className = 'cap'; ov.appendChild(cap);
+  for (const cls of ['t', 'b']) { const b = document.createElement('div'); b.className = 'bar ' + cls; ov.appendChild(b); }
+  const chap = document.createElement('div'); chap.className = 'chap'; chap.innerHTML = '<small>CHAPTER 1</small>THE SILENT BELT'; ov.appendChild(chap);
+  let capIdx = -1;
+  const dur = 30;
+  const shipAt = new THREE.Vector3();
+
+  const step = (t) => {
+    const scn = t < 8 ? 0 : t < 17 ? 1 : t < 25 ? 2 : 3;
+    station.visible = scn <= 1; swarm.visible = scn === 1; boss.visible = bossGlow.visible = scn === 1; dock.visible = scn === 2; planet.visible = scn < 2 || (scn === 3 && t < 27.2); sun.intensity = 1.5;
+    station.rotation.y = t * 0.03; planet.rotation.y = t * 0.02;
+    let warp = 0;
+    if (scn === 0) {
+      const a = lerpC(0.3, 1.2, t / 8), r = lerpC(300, 215, t / 8);
+      cam.position.set(Math.cos(a) * r, lerpC(70, 22, t / 8), Math.sin(a) * r); cam.lookAt(0, 0, 0); cam.fov = 52;
+      sg.visible = false; redL.intensity = 0;
+      stationLights(0.35, t);
+    } else if (scn === 1) {
+      const k = (t - 8) / 9;
+      cam.position.set(lerpC(250, 120, k), lerpC(60, 110, k), lerpC(520, 420, k)); cam.lookAt(lerpC(-80, -260, k), lerpC(20, 80, k), -400); cam.fov = 52 - k * 6;
+      for (const g of swarmObjs) { const d = g.userData, adv = Math.min(1100, (t - 8) * d.sp * 1.8); g.position.set(d.ox - 180 + Math.sin(t * 0.8 + d.ph) * 14, d.oy + Math.sin(t * 1.3 + d.ph) * 8, d.oz + adv); g.rotation.set(0, -Math.PI / 2, 0); }
+      boss.position.set(-420 + k * 120, 130 - k * 30, -1500 + k * 400); bossGlow.position.copy(boss.position); boss.rotation.y = t * 0.12;
+      redL.intensity = 70 * smooth(8, 11, t); sg.visible = false;
+      stationLights(0.35 * (1 - smooth(10, 13, t)), t);
+    } else if (scn === 2) {
+      const k = t - 17;
+      sg.visible = true; sg.rotation.set(0, Math.PI / 2, 0);   // ship nose toward -z
+      const launch = smooth(21.6, 24.6, t), zPos = launch * launch * -520;
+      sg.position.set(6000, 3.5, zPos);
+      const camZ = lerpC(110, 30, smooth(17, 21.6, t)) + (t > 21.6 ? zPos * 0.55 : 0);
+      cam.position.set(6000 + lerpC(46, -30, smooth(17, 22, t)), lerpC(20, 12, smooth(17, 21, t)), camZ);
+      cam.lookAt(6000, 6, zPos * 0.8 - 6); cam.fov = 52 + launch * 16;
+      shipGlow.material.opacity = 0.35 + 0.35 * launch;
+      ship.flames.forEach((f) => { f.gl.material.opacity = 0.5 + 0.35 * Math.sin(t * 38 + f.ph) + launch * 0.3; });
+      dockL.intensity = 5 + launch * 8;
+      warp = smooth(23.4, 25, t) * 0.5;
+    } else {
+      const k = (t - 25) / 5;
+      sg.visible = true; sg.rotation.set(0, Math.PI / 2, 0); sg.position.set(0, 0, 0);
+      cam.position.set(lerpC(26, 40, k), lerpC(10, 16, k), lerpC(62, 90, k)); cam.lookAt(0, 0, -30 - k * 60); cam.fov = 54;
+      sg.position.z = -k * 60; shipGlow.material.opacity = 0.7; stationLights(0.3, t);
+      ship.flames.forEach((f) => { f.gl.material.opacity = 0.7 + 0.3 * Math.sin(t * 38 + f.ph); });
+      warp = smooth(26.6, 27.8, t);
+    }
+    if (t > 27.6) warp = Math.max(warp, 1 - smooth(28.4, 29.4, t)) * (t < 28.4 ? 1 : 1);
+    B.setWarp(clampC(warp, 0, 1), t);
+    cv.style.filter = warp > 0.1 ? `saturate(${(1 + warp * 0.8).toFixed(2)}) hue-rotate(${(Math.sin(t * 25) * warp * 20).toFixed(1)}deg)` : '';
+    B.flash.style.opacity = String(clampC(1 - Math.abs(t - 27.9) / 0.35, 0, 1) * 0.95 + (t > 29.2 ? smooth(29.2, 30, t) : 0));
+    // chapter card over the flash
+    chap.style.opacity = String(smooth(27.9, 28.5, t) * (1 - smooth(29.3, 29.9, t)));
+    // captions
+    let ci = -1; for (let i = 0; i < caps.length; i++) if (t >= caps[i][0] && t < caps[i][1]) ci = i;
+    if (ci !== capIdx) { capIdx = ci; cap.innerHTML = ci < 0 ? '' : (caps[ci][2] ? `<small style="color:#8fb4ff">${caps[ci][2]}</small>` : '') + caps[ci][3]; }
+    cap.style.opacity = ci < 0 ? '0' : String(clampC(Math.min((t - caps[ci][0]) / 0.5, (caps[ci][1] - t) / 0.5), 0, 1));
+    // fade in from black at the start
+    cv.style.opacity = String(smooth(0, 0.8, t));
+    R.render(scene, cam);
+  };
+  function stationLights(level, t) { station.userData.setLights(level, t); }
+  return Object.assign(B, { step, dur });
+}
+
+/* ---------------------------------------------------------------- runner */
+function cineRun(kind) {
+  return new Promise((resolve) => {
+    if (!cineSupported()) { resolve(false); return; }
+    let c = null;
+    try { c = kind === 'title' ? cineTitle() : cineStory(); } catch (e) { console.warn('cinematic failed', e); try { c && c.close(); } catch (e2) { /* ignore */ } resolve(false); return; }
+    const t0 = performance.now(); let done = false, raf = 0, skipping = false, skipAt = 0;
+    const finish = () => { if (done) return; done = true; cancelAnimationFrame(raf); window.removeEventListener('keydown', onKey, true); try { c.close(); } catch (e) { /* ignore */ } resolve(true); };
+    const skip = () => { if (skipping) return; skipping = true; skipAt = performance.now(); };
+    const onKey = (e) => { if (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); e.stopPropagation(); skip(); } };
+    window.addEventListener('keydown', onKey, true);
+    c.ov.addEventListener('pointerdown', skip);
+    const loop = (now) => {
+      if (done) return;
+      let t = (now - t0) / 1000;
+      try { c.step(Math.min(t, c.dur)); } catch (e) { console.warn('cinematic error', e); finish(); return; }
+      if (skipping) { const f = clampC((now - skipAt) / 350, 0, 1); c.ov.style.opacity = String(1 - f); c.cv.style.opacity = String(1 - f); if (f >= 1) { finish(); return; } }
+      if (t >= c.dur) { finish(); return; }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+  });
 }
 
 /* ---- HUD ---- */
@@ -4319,6 +4880,7 @@ function syncHud() {
     H.hudShield.classList.toggle('hidden', !me.shield);
   }
 
+  if (g.story) syncStoryHud(g);
   if (g.quest) { setText(H.hudQuestText, g.quest.text); setText(H.hudQuestProg, `${g.quest.progress}/${g.quest.target}`); }
 
   setText(H.hudCombo, `x${g.combo}`);
@@ -4345,7 +4907,7 @@ function syncHud() {
   for (const e of g.enemies) if (e.type === 'boss' && !e.dead) { bhp += Math.max(0, e.hp); bmx += e.maxHp; bn++; }
   H.bossBar.classList.toggle('hidden', !bn);
   if (bn) {
-    setText(H.bossName, bn > 1 ? `Juggernauts x${bn}` : 'Juggernaut');
+    setText(H.bossName, g.story && g.story.bossName ? g.story.bossName : bn > 1 ? `Juggernauts x${bn}` : 'Juggernaut');
     setW(H.bossFill, (bhp / bmx) * 100);
   }
 
@@ -4635,13 +5197,23 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
+function afterIntro() {
+  if (!profile.story.seen) {
+    profile.story.seen = true; profile.tutorialDone = true; save();
+    cineRun('story').then(() => {
+      if (profile.story.done === 0 && profile.stats.runs === 0) setTimeout(() => storyBriefing(0), 300);
+    });
+  } else if (!profile.tutorialDone) setTimeout(showTutorial, 450);
+}
 function boot() {
   { const bs = document.getElementById('bootScreen'); if (bs) bs.remove(); }
   resizeBg();
   ensureDaily();
   refreshAll();
-  if (!profile.tutorialDone) setTimeout(showTutorial, 450);
-  if (location.hash === '#debug') window.__ovn = { profile, startRun, endRun, get G() { return G; }, get NET() { return NET; }, update, updateFx, drawGame, syncHud, fmt, SHIPS, UPGRADES, CRATES, openDraft, pickAugment, requestPick, rollCrate, showTutorial, keys, ptr, refreshAll, openCrate, buyShip, buyUpgrade, ensureDaily, claimDaily, claimMission, doAscend, ascensionGain, hurtPlayer, S3, W3, use3d, triggerDash, triggerNova, netHost, netJoin, netStartRoom, isAlive, ROCKS, inRock, saveSum, stepShip, readAxes, nearestAlive, netApplySnapshot };
+  const dbg = location.hash.startsWith('#debug');
+  if (dbg && !location.hash.includes('intro')) { if (!profile.tutorialDone) setTimeout(showTutorial, 450); }
+  else cineRun('title').then(afterIntro);
+  if (dbg) window.__ovn = { cineOpen: (k) => (k === 'title' ? cineTitle() : cineStory()), cineRun, storyBriefing, initStory, storyUpdate, storyComplete, CH1, ACT, profile, startRun, endRun, get G() { return G; }, get NET() { return NET; }, update, updateFx, drawGame, syncHud, fmt, SHIPS, UPGRADES, CRATES, openDraft, pickAugment, requestPick, rollCrate, showTutorial, keys, ptr, refreshAll, openCrate, buyShip, buyUpgrade, ensureDaily, claimDaily, claimMission, doAscend, ascensionGain, hurtPlayer, S3, W3, use3d, triggerDash, triggerNova, netHost, netJoin, netStartRoom, isAlive, rollCrate, CRATES, ROCKS, inRock, saveSum, stepShip, readAxes, nearestAlive, netApplySnapshot };
   requestAnimationFrame(frame);
 }
 boot();
