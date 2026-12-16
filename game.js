@@ -4506,7 +4506,7 @@ const CINE_CSS = `
 #cineOv .ttl.on b i{opacity:1;transform:none}
 #cineOv .ttl b{letter-spacing:.9em;transition:letter-spacing 2.2s cubic-bezier(.16,1,.3,1);padding-left:.9em}
 #cineOv .ttl.on b{letter-spacing:.16em;padding-left:.16em}
-#cineOv .ttl em{display:block;margin-top:14px;font-style:normal;font-weight:700;font-size:clamp(11px,1.5vw,20px);letter-spacing:.6em;opacity:0;transition:opacity 1s ease .9s;color:#bcd6ff}
+#cineOv .ttl em{display:block;margin-top:18px;font-style:normal;font-weight:700;font-size:clamp(13px,2vw,28px);letter-spacing:.6em;opacity:0;transition:opacity 1.2s ease .6s;color:#bcd6ff}
 #cineOv .ttl.on em{opacity:.9}
 #cineOv .chap{position:absolute;left:0;right:0;top:44%;text-align:center;font-weight:800;letter-spacing:.5em;font-size:clamp(14px,2vw,28px);opacity:0;text-shadow:0 0 24px rgba(120,190,255,.9)}
 #cineOv .chap small{display:block;font-size:.5em;letter-spacing:.7em;opacity:.7;margin-bottom:10px}
@@ -4591,7 +4591,7 @@ function cineBase() {
     for (let i = 0; i < NS; i++) { const s = sbase[i], z = -(((s.z0 + t * s.v) % 700) + 4), len = 10 + w * (30 + s.v * 0.11); spos[i * 6] = s.x; spos[i * 6 + 1] = s.y; spos[i * 6 + 2] = z; spos[i * 6 + 3] = s.x; spos[i * 6 + 4] = s.y; spos[i * 6 + 5] = z - len; }
     sgeo.attributes.position.needsUpdate = true;
   };
-  ov.innerHTML = '<div class="vig"></div><div class="flash"></div><div class="skip">CLICK OR PRESS ESC TO SKIP</div>';
+  ov.innerHTML = '<div class="vig"></div><div class="flash"></div>';
   const flash = ov.querySelector('.flash');
   const onResize = () => { R.setSize(window.innerWidth, window.innerHeight, false); cam.aspect = window.innerWidth / window.innerHeight; cam.updateProjectionMatrix(); };
   window.addEventListener('resize', onResize);
@@ -4617,10 +4617,10 @@ function cineTitle() {
   const look = new THREE.CatmullRomCurve3([[0, 40, 0], [300, 120, -500], [900, 150, -1500], [1700, 120, -2500]].map((p) => new THREE.Vector3(...p)));
   const ttl = document.createElement('div'); ttl.className = 'ttl'; ttl.innerHTML = `<b>${titleLetters('OVERNAUT')}</b><em>FLY. SURVIVE. ASCEND.</em>`; ov.appendChild(ttl);
   let titleOn = false, soundA = false, soundB = false;
-  const dur = 5.0;
+  const dur = 6.6, fadeA = 6.0;
   const step = (t) => {
     const u = clampC(t / 3.6, 0, 1), e = u * u * (3 - 2 * u) * 0.35 + u * 0.65;
-    const w = smooth(2.7, 3.7, t) * (1 - smooth(4.3, 4.9, t));
+    const w = smooth(2.7, 3.7, t) * (1 - smooth(4.3, 5.0, t));
     const p = path.getPoint(e), l = look.getPoint(clampC(e * 1.05, 0, 1));
     cam.position.copy(p); cam.lookAt(l);
     const dir = l.clone().sub(p).normalize(); cam.position.addScaledVector(dir, Math.max(0, t - 2.9) * Math.max(0, t - 2.9) * 520);
@@ -4634,10 +4634,10 @@ function cineTitle() {
     if (t > 3.0 && !titleOn) { titleOn = true; ttl.classList.add('on'); ttl.style.opacity = '1'; }
     if (t > 2.7 && !soundA) { soundA = true; try { sfx.dash(); } catch (e2) { /* ignore */ } }
     if (t > 3.5 && !soundB) { soundB = true; try { sfx.boss(); } catch (e2) { /* ignore */ } }
-    ov.style.opacity = String(1 - smooth(4.55, 5.0, t)); cv.style.opacity = String(1 - smooth(4.55, 5.0, t));
+    ov.style.opacity = String(1 - smooth(fadeA, dur, t)); cv.style.opacity = String(1 - smooth(fadeA, dur, t));
     R.render(scene, cam);
   };
-  return Object.assign(B, { step, dur });
+  return Object.assign(B, { step, dur, noSkip: true });
 }
 
 /* ---------------------------------------------------------------- 30 second opening cutscene */
@@ -4706,6 +4706,7 @@ function cineStory() {
   const chap = document.createElement('div'); chap.className = 'chap'; chap.innerHTML = '<small>CHAPTER 1</small>THE SILENT BELT'; ov.appendChild(chap);
   let capIdx = -1;
   const dur = 30;
+  const sk = document.createElement('div'); sk.className = 'skip'; sk.textContent = 'CLICK OR PRESS ESC TO SKIP'; ov.appendChild(sk);
   const shipAt = new THREE.Vector3();
 
   const step = (t) => {
@@ -4772,9 +4773,9 @@ function cineRun(kind) {
     const t0 = performance.now(); let done = false, raf = 0, skipping = false, skipAt = 0;
     const finish = () => { if (done) return; done = true; cancelAnimationFrame(raf); window.removeEventListener('keydown', onKey, true); try { c.close(); } catch (e) { /* ignore */ } resolve(true); };
     const skip = () => { if (skipping) return; skipping = true; skipAt = performance.now(); };
-    const onKey = (e) => { if (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); e.stopPropagation(); skip(); } };
+    const onKey = (e) => { if (c.noSkip) return; if (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); e.stopPropagation(); skip(); } };
     window.addEventListener('keydown', onKey, true);
-    c.ov.addEventListener('pointerdown', skip);
+    if (!c.noSkip) c.ov.addEventListener('pointerdown', skip);
     const loop = (now) => {
       if (done) return;
       let t = (now - t0) / 1000;
