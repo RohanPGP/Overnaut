@@ -100,11 +100,11 @@ const MODES = [
 const DIFFS = [
   { id: 'cadet',     name: 'Cadet',     tag: 'Forgiving',  speed: 0.86, hp: 0.85, spawn: 0.8,  ramp: 0.8,  bullet: 0.8,  fire: 0.7,  boss: 0.85, shard: 0.6, score: 0.8, orb: 1.15,
     desc: 'Slower enemies, fewer shooters, softer bosses. Shard rewards are reduced.' },
-  { id: 'pilot',     name: 'Pilot',     tag: 'Standard',   speed: 1,    hp: 1,    spawn: 1,    ramp: 1,    bullet: 1,    fire: 1,    boss: 1,    shard: 1,   score: 1,   orb: 1,
+  { id: 'pilot',     name: 'Pilot',     tag: 'Standard',   speed: 1.07, hp: 1.15, spawn: 1.15, ramp: 1.2,  bullet: 1.08, fire: 1.15, boss: 1.2,    shard: 1,   score: 1,   orb: 1,
     desc: 'The intended challenge. Enemies shoot back and the swarm keeps growing.' },
-  { id: 'veteran',   name: 'Veteran',   tag: 'Hard',       speed: 1.16, hp: 1.3,  spawn: 1.25, ramp: 1.3,  bullet: 1.15, fire: 1.3,  boss: 1.35, shard: 2,   score: 1.5, orb: 0.9,
+  { id: 'veteran',   name: 'Veteran',   tag: 'Hard',       speed: 1.2,  hp: 1.45, spawn: 1.35, ramp: 1.45, bullet: 1.2,  fire: 1.4,  boss: 1.55, shard: 2,   score: 1.5, orb: 0.9,
     desc: 'Faster enemies, denser bullet patterns, tougher bosses. Twice the shards.' },
-  { id: 'nightmare', name: 'Nightmare', tag: 'Brutal',     speed: 1.34, hp: 1.7,  spawn: 1.5,  ramp: 1.75, bullet: 1.3,  fire: 1.6,  boss: 1.8,  shard: 4.5, score: 2.5, orb: 0.8,
+  { id: 'nightmare', name: 'Nightmare', tag: 'Brutal',     speed: 1.4,  hp: 1.9,  spawn: 1.65, ramp: 1.95, bullet: 1.35, fire: 1.75, boss: 2.1,  shard: 4.5, score: 2.5, orb: 0.8,
     desc: 'Enemy types arrive early and everything hits harder. 4.5x shards for those who can survive it.' }
 ];
 
@@ -192,22 +192,22 @@ const UPGRADES = [
 const CRATES = [
   { id: 'scrap', name: 'Scrap Cache', rarity: 'common', keys: 1, shards: 4000,
     blurb: 'Salvaged plating bolted around a few loose parts.',
-    contains: ['1.5K to 5K shards', 'Small pilot XP', '10% a key'] },
+    contains: ['1.5K to 5K shards', 'Small pilot XP', 'Pilot XP only, no keys'] },
   { id: 'ion', name: 'Ion Strongbox', rarity: 'rare', keys: 2, shards: 90000,
     blurb: 'A pressurized hex case with its own power cell.',
-    contains: ['30K to 120K shards', 'Pilot XP', '20% a key'] },
+    contains: ['30K to 120K shards', 'Pilot XP', 'Pilot XP only, no keys'] },
   { id: 'voidglass', name: 'Voidglass Reliquary', rarity: 'epic', keys: 5, shards: 4000000,
     blurb: 'Crystal faces that never quite hold still.',
-    contains: ['1.2M to 5.5M shards', 'Up to 2 keys', '8% Shard Surge booster'] },
+    contains: ['1.2M to 5.5M shards', '8% Shard Surge booster'] },
   { id: 'forge', name: 'Solar Forge Vault', rarity: 'legendary', keys: 12, shards: 200000000,
     blurb: 'A round bulkhead door that is warm to the touch.',
-    contains: ['60M to 260M shards', '2 to 4 keys', '12% Shard Surge booster', '1.5% a ship unlock'] },
+    contains: ['60M to 260M shards', '12% Shard Surge booster', '1.5% a ship unlock'] },
   { id: 'monolith', name: 'Eventide Monolith', rarity: 'mythic', keys: 25, shards: 6000000000,
     blurb: 'A black slab that hums at a pitch you feel in your teeth.',
-    contains: ['1.6B to 8B shards', '3 to 6 keys', '15% Shard Surge booster', '3% a ship unlock'] },
+    contains: ['1.6B to 8B shards', '15% Shard Surge booster', '3% a ship unlock'] },
   { id: 'ark', name: 'Genesis Ark', rarity: 'celestial', keys: 60, shards: 45000000000,
     blurb: 'Nested rings around something nobody has opened yet.',
-    contains: ['14B to 62B shards', '6 to 12 keys', '20% Shard Surge booster', '5% a ship unlock'] }
+    contains: ['14B to 62B shards', '20% Shard Surge booster', '5% a ship unlock'] }
 ];
 const PITY_AT = 10;
 
@@ -327,7 +327,7 @@ const defaultProfile = () => ({
   cores: 0, ascensions: 0, earnedCycle: 0, lifetime: 0,
   booster: { runs: 0, mult: 2 },
   avgRun: 3000,
-  story: { done: 0, seen: false }, hints: {}, tutorialDone: false, guideSeen: false,
+  story: { done: 0, seen: false }, fixV: 0, hints: {}, tutorialDone: false, guideSeen: false,
   settings: { sfx: true, vol: 0.6, shake: true, quality: 'high', gfx3d: true, cam: 'cine' }
 });
 
@@ -345,6 +345,13 @@ function loadProfile() {
     const raw = localStorage.getItem(SAVE_KEY);
     if (raw) {
       const p = mergeDeep(base, JSON.parse(raw));
+      if ((p.fixV || 0) < 2) {   // one-time cleanup of balances inflated by the old crate/key loop
+        p.fixV = 2;
+        if (!(p.shards <= 2e11)) p.shards = 2e11;
+        if (!(p.keys <= 80)) p.keys = 80;
+        if (!(p.lifetime <= 1e12)) p.lifetime = 1e12;
+        if (!(p.earnedCycle <= 1e12)) p.earnedCycle = 1e12;
+      }
       p.ownedShips = p.ownedShips.filter((id) => SHIPS.some((s) => s.id === id));
       if (!p.ownedShips.includes('vanguard')) p.ownedShips.unshift('vanguard');
       if (!p.ownedShips.includes(p.selectedShip)) p.selectedShip = 'vanguard';
@@ -540,6 +547,7 @@ const CRATE_TABLE = {
 /* Shard-bought crates are a money sink: their payout is scaled so the average return is ~45% of the price,
    whatever the roll. (Without this, buying crates with their own payout compounded without limit.) */
 const SHARD_CRATE_RETURN = 0.45, JACKPOT_RATE = 0.125;
+const KEY_CRATE_SCALE = { scrap: 1, ion: 0.9, voidglass: 0.45, forge: 0.1, monolith: 0.035, ark: 0.018 };
 function shardCrateFactor(c) {
   const T = CRATE_TABLE[c.id], ev = (1 - JACKPOT_RATE) * (T.lo + T.hi) / 2 + JACKPOT_RATE * T.hi * 2;
   return (SHARD_CRATE_RETURN * c.shards) / ev;
@@ -550,10 +558,12 @@ function rollCrate(c, pay) {
   const jackpot = pity >= PITY_AT - 1 || Math.random() < 0.05;
   profile.pity[c.id] = jackpot ? 0 : pity + 1;
 
-  const res = { shards: Math.round(rand(T.lo, T.hi) * F), xp: T.xp, keys: 0, booster: false, ship: null, jackpot };
-  if (Math.random() < T.keyP) res.keys = randInt(T.k[0], T.k[1]);
+  // Crates never pay out keys: keys come only from play (ranks, daily, missions, chests, story). Letting crates pay keys
+  // made shards -> keys -> bigger crates a loop with no ceiling. Key-paid crates are also scaled by KEY_CRATE_SCALE.
+  const KF = pay === 'key' ? (KEY_CRATE_SCALE[c.id] || 1) : 1;
+  const res = { shards: Math.round(rand(T.lo, T.hi) * F * KF), xp: T.xp, keys: 0, booster: false, ship: null, jackpot };
   if (Math.random() < T.boostP) res.booster = true;
-  if (jackpot) { res.shards = Math.round(T.hi * 2 * F); res.keys += 2; res.xp *= 2; res.booster = res.booster || T.boostP > 0; }
+  if (jackpot) { res.shards = Math.round(T.hi * 2 * F * KF); res.xp *= 2; res.booster = res.booster || T.boostP > 0; }
 
   if (T.shipP && (jackpot ? Math.random() < T.shipP * 3 : Math.random() < T.shipP)) {
     const pool = SHIPS.filter((s) => !profile.ownedShips.includes(s.id) && s.cost <= T.shipCap && s.cost > 0);
@@ -562,13 +572,17 @@ function rollCrate(c, pay) {
   return res;
 }
 
+function crateRange(c, pay) {
+  const T = CRATE_TABLE[c.id], F = pay === 'shard' ? shardCrateFactor(c) : (KEY_CRATE_SCALE[c.id] || 1);
+  return `${fmt(T.lo * F)} to ${fmt(T.hi * F)}`;
+}
 function openCrate(id, pay) {
   const c = CRATES.find((x) => x.id === id);
   if (!c) return;
   if (pay === 'key') { if (profile.keys < c.keys) { sfx.deny(); return; } profile.keys -= c.keys; }
   else { if (profile.shards < c.shards) { sfx.deny(); return; } profile.shards -= c.shards; }
   const res = rollCrate(c, pay);
-  profile.shards += res.shards; profile.keys += res.keys;   // crate payouts do not count as earned income (no ascension farming) addPilotXp(res.xp);
+  profile.shards += res.shards;   // crate payouts do not count as earned income, and crates give no pilot XP (no key loop through ranks)
   if (res.booster) { profile.booster.runs += 3; profile.booster.mult = 2; }
   if (res.ship) profile.ownedShips.push(res.ship.id);
   save();
@@ -852,7 +866,7 @@ const PAGES = {
         <div class="crate-art">${crateSVG(c.id, RARITY[c.rarity].color, 'c' + c.id)}</div>
         <div class="card-top"><h4>${c.name}</h4>${badge(c.rarity)}</div>
         <p class="muted">${c.blurb}</p>
-        <ul class="perks">${c.contains.map((x) => `<li>${x}</li>`).join('')}</ul>
+        <ul class="perks">${[`With keys: ${crateRange(c, 'key')} shards`, `With shards: ${crateRange(c, 'shard')} shards`, ...c.contains.slice(1)].map((x) => `<li>${x}</li>`).join('')}</ul>
         <div class="pity"><span class="muted">Jackpot guaranteed in ${PITY_AT - pity} open${PITY_AT - pity === 1 ? '' : 's'}</span>${bar((pity / (PITY_AT - 1)) * 100, 'thin')}</div>
         <div class="two">
           <button class="btn ${canK ? 'primary' : 'ghost'}" data-act="openCrate" data-id="${c.id}" data-pay="key" ${canK ? '' : 'disabled'}>${ic('key', 'c-key')}${c.keys}</button>
@@ -864,7 +878,7 @@ const PAGES = {
     const codex = AUGMENTS.map((a) => `<div class="codex kind-${a.kind}"><b class="code">${a.code}</b><div><h5>${a.name}</h5><p class="muted">${a.desc(1)}</p></div></div>`).join('');
 
     return `<section>
-      <div class="page-head"><h2>Crates</h2><p class="muted">Open with keys for the best return. Buying with shards costs more than the average drop, so it works as a shard sink and a gamble. Keys come from rank-ups, daily rewards, missions and chests.</p></div>
+      <div class="page-head"><h2>Crates</h2><p class="muted">Open with keys for the best return. Buying with shards costs more than the average drop, so it works as a shard sink and a gamble. Crates never pay keys. Keys come from rank-ups, daily rewards, missions, story missions and rare chest drops.</p></div>
       <div class="grid g3">${cards}</div>
       <h3 class="sub">Run augment codex <span class="muted">${AUGMENTS.length} systems you can find while leveling in a run</span></h3>
       <div class="grid g3 codex-grid">${codex}</div>
@@ -1050,7 +1064,7 @@ const TUTORIAL = [
   { h: 'Welcome to Overnaut', p: 'You fly one starfighter inside a single arena. Survive, collect, and spend what you earn between sorties to build a stronger fleet.', hint: 'Takes about a minute.' },
   { h: 'Move and collect', p: 'Fly with WASD or the arrow keys, or hold the mouse or your finger to steer toward it. Gold orbs raise your combo, and the combo multiplies your score. The bar above it drains, so keep chaining orbs.', hint: 'Mouse / touch: hold to fly toward the pointer.' },
   { h: 'Two abilities', p: 'Phase Dash (Shift or Z) is a short burst with brief invulnerability, perfect for going through bullets. Pulse Nova (Space or E) clears bullets and hits everything on screen once its meter is full.', hint: 'Meters for both are at the bottom of the screen.' },
-  { h: 'Level up during a run', p: 'Your ship starts without a gun. Kills and orbs fill the XP bar. When it fills, a glowing Augment button appears (or press U) and you choose weapons or systems for that run only.', hint: 'The first pick is guaranteed to include a weapon.' },
+  { h: 'Level up during a run', p: 'Your ship starts without a gun. Kills and orbs fill the XP bar. When it fills, the game pauses and you pick weapons or systems for that run only.', hint: 'The first pick is guaranteed to include a weapon.' },
   { h: 'Spend between runs', p: 'Shards buy ships and permanent tech in the Hangar. Keys open Crates. The daily drop and missions on the Deploy tab are the quickest early income, and harder difficulties pay far more.', hint: 'Open the Guide tab any time for the full rundown.' }
 ];
 function showTutorial() {
@@ -1149,7 +1163,7 @@ const ACT = {
   resetConfirm: () => { try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* ignore */ } window.removeEventListener('beforeunload', save); location.reload(); },
   /* in-run */
   pause: () => pauseGame(true), resume: () => pauseGame(false), quit: () => quitRun(), retry: () => startRun({ coop: !!profile.coop && !isTouch }), lobby: () => returnToLobby(),
-  openDraft: () => openDraft(), pickAug: (d) => requestPick(d.id), reroll: () => rerollDraft(), deferDraft: () => closeDraft(),
+  openDraft: () => openDraft(), pickAug: (d) => requestPick(d.id), reroll: () => rerollDraft(), 
   dash: () => triggerDash(), nova: () => triggerNova()
 };
 
@@ -1503,11 +1517,11 @@ window.addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (!inRun || e.repeat) return;
   if (e.code === 'KeyP' || e.code === 'Escape') {
-    if (G.draftOpen && G.draftPause) closeDraft(); else pauseGame(G.net ? !G.menuOpen : !G.paused);
+    if (G.draftOpen && G.draftPause) return; else pauseGame(G.net ? !G.menuOpen : !G.paused);
     return;
   }
   if (G.draftOpen && ['Digit1', 'Digit2', 'Digit3'].includes(e.code)) { const c = G.draft[+e.code.slice(-1) - 1]; if (c) requestPick(c.id); return; }
-  if (G.draftOpen && G.draftPause) { if (e.code === 'KeyU') closeDraft(); return; }
+  if (G.draftOpen && G.draftPause) return;
   if (G.paused) return;
   for (const p of localPlayers()) {
     const set = KEYSETS[p.ctrl];
@@ -1640,7 +1654,12 @@ function startRun(cfg) {
   ensureDaily();
   cfg = (cfg && (cfg.coop !== undefined || cfg.roster || cfg.story !== undefined)) ? cfg : {};
   const storyIdx = cfg.story !== undefined ? cfg.story : -1;
-  const mode = storyIdx >= 0 ? modeById('endless') : modeById(profile.selectedMode), baseD = diffById(profile.selectedDiff);
+  const mode = storyIdx >= 0 ? modeById('endless') : modeById(profile.selectedMode);
+  let baseD = diffById(profile.selectedDiff);
+  if (storyIdx >= 0) {   // story missions are built harder than a normal Pilot run and climb with each mission
+    const v = diffById('veteran'), k = 1 + storyIdx * 0.045;
+    baseD = Object.assign({}, v, { id: 'story', shard: 1, score: 1, hp: v.hp * k, speed: v.speed * (1 + storyIdx * 0.012), fire: v.fire * k, bullet: v.bullet * (1 + storyIdx * 0.01), boss: v.boss * k });
+  }
   const hardcore = mode.id === 'hardcore';
   const muts = (profile.mutators || []).filter((id) => mutById(id));
   const mutShard = muts.reduce((s, id) => s * mutById(id).shard, 1), mutScore = muts.reduce((s, id) => s * mutById(id).score, 1);
@@ -1655,7 +1674,7 @@ function startRun(cfg) {
     mode: mode.id, modeName: mode.name, D, hardcore, muts, cfg,
     net, multi: n > 1, coop: !net && n > 1, evq: [], nid: 1, me: 0, nameTags: n > 1,
     scoreMult: (hardcore ? 3 : 1) * D.score * mutScore, eliteP: muts.includes('hunters') ? 0.24 : 0.08,
-    t: 0, active: true, paused: false, draftOpen: false, draftPause: !net, draftT: 0, autoOpen: n > 1 || !!net,
+    t: 0, active: true, paused: false, draftOpen: false, draftPause: !net, draftT: 0, autoOpen: true,
     score: 0, kills: 0, orbsGot: 0, bossKills: 0, maxCombo: 1, grazes: 0,
     combo: 1, comboT: 0, level: 1, xp: 0, xpNext: 140, pending: 0, wave: 1, bossWaves: 0,
     timeLeft: 90, nextBoss: mode.id === 'bossrush' ? 2.5 : 26,
@@ -1834,7 +1853,6 @@ function renderDraft() {
     <div class="draft-grid">${cards}</div>
     <div class="modal-actions">
       <button class="btn ghost" data-act="reroll" ${g.rerolls > 0 ? '' : 'disabled'}>Reroll (${g.rerolls})</button>
-      ${g.draftPause ? '<button class="btn ghost" data-act="deferDraft">Decide later <kbd>U</kbd></button>' : ''}
     </div>
   </div>`, slim ? 'slim' : '');
 }
@@ -2487,7 +2505,7 @@ function update(dt) {
         const share = p === t ? 1 : 0.5;
         const reward = Math.round(roll * shardMultFor(p) * share);
         earnFor(p, reward);
-        if (p === t) { pop(c.x, c.y - 14, `CHEST +${fmt(reward)}`, '#f2a43a', 14); if (p.local && Math.random() < 0.22) { profile.keys++; pop(c.x, c.y - 30, '+1 KEY', '#f5d68a'); } }
+        if (p === t) { pop(c.x, c.y - 14, `CHEST +${fmt(reward)}`, '#f2a43a', 14); if (p.local && Math.random() < 0.08) { profile.keys++; pop(c.x, c.y - 30, '+1 KEY', '#f5d68a'); } }
       }
       grantXp(c.out ? 160 : 55, c.x, c.y); g.nova = Math.min(100, g.nova + (c.out ? 60 : 30));
       burst(c.x, c.y, '#f2a43a', 26, 240, 3); ringFx(c.x, c.y, 60, '#f2a43a', 3); sfx.buy();
@@ -4368,7 +4386,7 @@ function storyStepStart(g, S, st, al) {
   else if (st.t === 'outpost') {
     const x = WW * st.fx, y = WH * st.fy; S.way = { x, y, r: 320 };
     g.chests.push({ id: g.nid++, x, y, r: 17, pulse: 0, life: 1e9, out: true });
-    const pool = ['gunner', 'tank', 'drone', 'dasher', 'gunner'], n = st.n || 8;
+    const pool = ['gunner', 'tank', 'gunner', 'dasher', 'tank'], n = st.n || 8;
     for (let i = 0; i < n; i++) {
       const a = (i / n) * TAU + rand(-0.15, 0.15), d = rand(200, 300), e = spawnEnemy(pool[i % pool.length], clamp(x + Math.cos(a) * d, 40, WW - 40), clamp(y + Math.sin(a) * d, 40, WH - 40), { tele: 0.01, noElite: true });
       e.guard = { x, y }; S.guards.push(e);
@@ -4389,10 +4407,10 @@ function storyUpdate(dt) {
   const al = g.players.filter(isAlive);
   if (S.spawnOn) {
     S.spawnT -= dt;
-    const sp = m.spawn, cap = Math.round(sp.cap * g.scale * g.D.spawn);
-    if (S.spawnT <= 0 && g.enemies.length < cap) { spawnEnemy(storyPick(sp.types)); S.spawnT = (1.1 / (sp.mul * g.D.spawn * g.scale)) * rand(0.8, 1.2); }
+    const sp = m.spawn, cap = Math.round(sp.cap * 1.45 * g.scale * g.D.spawn);
+    if (S.spawnT <= 0 && g.enemies.length < cap) { spawnEnemy(storyPick(sp.types)); S.spawnT = (1.1 / (sp.mul * 1.3 * g.D.spawn * g.scale)) * rand(0.8, 1.2); }
   }
-  const st = m.steps[S.i];
+  const st0 = m.steps[S.i], st = Object.assign({}, st0, st0.n ? { n: Math.round(st0.n * (st0.t === 'outpost' ? 1.4 : st0.t === 'kill' ? 1.6 : 1.3)) } : {}, st0.sec ? { sec: Math.round(st0.sec * 1.3) } : {});
   if (!S.init) { S.init = true; storyStepStart(g, S, st, al); }
   let done = false, txt = '';
   const near = (w) => al.some((p) => Math.hypot(p.x - w.x, p.y - w.y) < w.r);
