@@ -4879,7 +4879,7 @@ function duelKeys() {
 
 function duelBuildShip(ship, wreck) {
   const info = buildShip(ship, wreck);
-  info.group.scale.setScalar(2.4);
+  info.group.scale.setScalar(0.85);
   return info;
 }
 
@@ -4942,7 +4942,7 @@ function duelOpen(diffId) {
     <div class="target" id="duelName">${diff.name.toUpperCase()} :: ${(diff.name + '-07').toUpperCase()}</div>
     <div class="warn" id="duelWarn">◄ APPROACHING WALL ►</div>
     <div class="ann" id="duelAnn">ROUND 1<small>GET READY</small></div>
-    <div class="hint" id="duelHint">W/S pitch &middot; A/D yaw &middot; Q/E roll &middot; SHIFT/CTRL throttle &middot; SPACE cannon &middot; F missile</div>
+    <div class="hint" id="duelHint">MOUSE to steer or W/S/A/D/arrows &middot; Q/E roll &middot; SHIFT faster / CTRL slower &middot; CLICK or SPACE to shoot &middot; F missile</div>
     <div class="hud">
       <div class="st"><small>SPEED</small><b id="duelSpd">0</b><em>m/s</em></div>
       <div class="bars">
@@ -4973,6 +4973,13 @@ function duelOpen(diffId) {
   const eGlow = mkGlow(diff.color, 22, 0.8); eInfo.group.add(eGlow);
 
   const keys = duelKeys();
+  const mouse = { x: window.innerWidth / 2, y: window.innerHeight / 2, on: false, down: false };
+  const mm = (e) => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.on = true; };
+  const md = (e) => { mouse.down = true; };
+  const mu = (e) => { mouse.down = false; };
+  const ml = () => { mouse.on = false; };
+  cv.addEventListener('mousemove', mm); cv.addEventListener('mousedown', md); cv.addEventListener('mouseup', mu); cv.addEventListener('mouseleave', ml);
+  cv.addEventListener('contextmenu', (e) => e.preventDefault());
   const H = {
     pwin: ov.querySelector('#duelPwin'), ewin: ov.querySelector('#duelEwin'), rnd: ov.querySelector('#duelRnd'),
     hull: ov.querySelector('#duelHull'), shld: ov.querySelector('#duelShld'), foe: ov.querySelector('#duelFoe'),
@@ -5064,7 +5071,7 @@ function duelOpen(diffId) {
   function stepPilot(p, dt) {
     if (p.dead) { p.vel.y -= dt * 14; p.pos.addScaledVector(p.vel, dt); return; }
     // turn rates scale with difficulty for bot, ship for both
-    const yawRate = 1.6, pitRate = 1.5, rolRate = 2.4;
+    const yawRate = 2.4, pitRate = 2.3, rolRate = 3.2;
     const eul = new THREE.Euler(p.pit * pitRate * dt, p.yaw * yawRate * dt, p.rol * rolRate * dt, 'YXZ');
     const dq = new THREE.Quaternion().setFromEuler(eul);
     p.q.multiply(dq); p.q.normalize();
@@ -5170,12 +5177,21 @@ function duelOpen(diffId) {
   function stepPlayerInput(dt) {
     if (P.dead) { P.yaw = 0; P.pit = 0; P.rol = 0; P.throttle = 0.2; return; }
     const K = keys.K;
-    P.pit = (K.KeyW ? -1 : 0) + (K.KeyS ? 1 : 0);
-    P.yaw = (K.KeyA ? 1 : 0) + (K.KeyD ? -1 : 0);
+    // Keyboard first — W/S or arrows for pitch, A/D or arrows for yaw, Q/E for roll
+    P.pit = (K.KeyW || K.ArrowUp ? -1 : 0) + (K.KeyS || K.ArrowDown ? 1 : 0);
+    P.yaw = (K.KeyA || K.ArrowLeft ? 1 : 0) + (K.KeyD || K.ArrowRight ? -1 : 0);
     P.rol = (K.KeyQ ? 1 : 0) + (K.KeyE ? -1 : 0);
+    // Mouse steering: when the mouse is on the canvas, add to pitch/yaw by its offset from center
+    if (mouse.on) {
+      const mx = (mouse.x / window.innerWidth) * 2 - 1, my = (mouse.y / window.innerHeight) * 2 - 1;
+      const dz = 0.1;
+      if (Math.abs(mx) > dz) P.yaw += -Math.sign(mx) * (Math.abs(mx) - dz) * 1.4;
+      if (Math.abs(my) > dz) P.pit += Math.sign(my) * (Math.abs(my) - dz) * 1.4;
+      P.pit = clamp(P.pit, -1.5, 1.5); P.yaw = clamp(P.yaw, -1.5, 1.5);
+    }
     if (K.ShiftLeft) P.throttle = Math.min(1, P.throttle + dt * 1.2);
     if (K.ControlLeft) P.throttle = Math.max(0, P.throttle - dt * 1.2);
-    if (K.Space && P.canFire <= 0) {
+    if ((K.Space || mouse.down) && P.canFire <= 0) {
       _fwd.set(0, 0, -1).applyQuaternion(P.q);
       const bOff = _fwd.clone().multiplyScalar(6).add(P.pos);
       fireBolt(bOff, _fwd.clone(), 'P', '#6fd8ff'); P.canFire = P.cdFire;
@@ -5225,7 +5241,7 @@ function duelOpen(diffId) {
   }
 
   /* ---------------- chase camera ---------------- */
-  const camOff = new THREE.Vector3(0, 10, 32);
+  const camOff = new THREE.Vector3(0, 16, 58);
   function stepCamera(dt) {
     _fwd.set(0, 0, -1).applyQuaternion(P.q);
     _up.set(0, 1, 0).applyQuaternion(P.q);
@@ -5305,7 +5321,7 @@ function duelPanel() {
     <h2 style="margin:4px 0 6px">Face a bot pilot in a box arena</h2>
     <p class="muted" style="margin:0 0 12px">Chase-camera flight with pitch, yaw and roll. Best of 3 rounds against a computer pilot. Five difficulties, from Cadet to Nightmare, plus Mimic, which adapts to how you fly. Win pays shards.</p>
     ${rows}
-    <p class="muted" style="margin:10px 0 0;font-size:11px">Controls: W/S pitch, A/D yaw, Q/E roll, SHIFT/CTRL throttle, SPACE cannon, F missile.</p>
+    <p class="muted" style="margin:10px 0 0;font-size:11px">Controls: move your mouse to steer, or use W/A/S/D or arrow keys. Q/E to roll. Hold SHIFT to speed up, CTRL to slow down. Click or press SPACE to fire. F for a homing missile.</p>
   </div>`;
 }
 Object.assign(ACT, { duelStart: (d) => duelOpen(d.id) });
