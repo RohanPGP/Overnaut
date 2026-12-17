@@ -677,6 +677,7 @@ const meter = (label, pct) => `<div class="meter"><span>${label}</span>${bar(pct
 
 /* --- pages --------------------------------------------------------------- */
 const PAGES = {
+  duel() { return duelPanel(); },
   deploy() {
     ensureDaily();
     const mode = modeById(profile.selectedMode), D = diffById(profile.selectedDiff), ship = shipById(profile.selectedShip);
@@ -721,6 +722,7 @@ const PAGES = {
 
     return `<section class="deploy">
       <div class="col-main">
+        <div class="panel pad duel-cta" style="background:linear-gradient(135deg,rgba(111,216,255,.1),rgba(197,139,255,.1));border:1px solid #2d3a5e"><div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap"><div><div class="eyebrow" style="color:#9fe9ff">NEW &middot; 3D DUEL</div><h2 style="margin:4px 0 2px">Fly in 3D versus a bot</h2><p class="muted" style="margin:0">Pitch, yaw and roll in a box arena. Pick a difficulty, best of 3.</p></div><button class="btn primary" data-act="tab" data-tab="duel">Open Duel</button></div></div>
         ${storyPanel()}
         <div class="panel pad briefing">
           <div class="eyebrow">Next sortie</div>
@@ -4805,6 +4807,508 @@ function cineRun(kind) {
     raf = requestAnimationFrame(loop);
   });
 }
+/* ================================================================ Duel mode
+   A separate 3D flight-sim slice. Pitch/yaw/roll with a chase camera inside a glowing box arena.
+   You versus one bot pilot. Five difficulties, best of 3 rounds. Totally self-contained — the main
+   game is paused and resumed when the duel ends. Nothing here touches Overnaut's own simulation. */
+
+const DUEL_DIFFS = [
+  { id: 'cadet',     name: 'Cadet',     tag: 'Easy',       react: 0.9,  aim: 0.55, dodge: 0.35, fire: 0.5,  speed: 0.82, miss: 0.25, color: '#8dd0ff', reward: 1500 },
+  { id: 'pilot',     name: 'Pilot',     tag: 'Standard',   react: 0.55, aim: 0.7,  dodge: 0.55, fire: 0.75, speed: 1.0,  miss: 0.45, color: '#7dffb0', reward: 6000 },
+  { id: 'veteran',   name: 'Veteran',   tag: 'Hard',       react: 0.32, aim: 0.82, dodge: 0.75, fire: 0.9,  speed: 1.08, miss: 0.6,  color: '#ffd95e', reward: 28000 },
+  { id: 'nightmare', name: 'Nightmare', tag: 'Brutal',     react: 0.16, aim: 0.93, dodge: 0.88, fire: 1.0,  speed: 1.18, miss: 0.78, color: '#ff6a78', reward: 140000 },
+  { id: 'mimic',     name: 'Mimic',     tag: 'Adaptive',   react: 0.28, aim: 0.8,  dodge: 0.7,  fire: 0.85, speed: 1.08, miss: 0.6,  color: '#c58bff', reward: 90000, mimic: true }
+];
+const duelDiff = (id) => DUEL_DIFFS.find((d) => d.id === id) || DUEL_DIFFS[1];
+
+const DUEL_CSS = `
+#duelOv{position:fixed;inset:0;z-index:92;overflow:hidden;font:600 13px system-ui,-apple-system,Segoe UI,sans-serif;color:#e6ecff;pointer-events:none}
+#duelCv{position:fixed;inset:0;width:100%;height:100%;z-index:91;background:#03050d;cursor:crosshair}
+#duelOv .cap{position:absolute;left:12px;top:12px;pointer-events:auto;display:flex;gap:10px;align-items:center}
+#duelOv .cap button{pointer-events:auto;background:rgba(10,14,24,.75);border:1px solid #2a3042;color:#dfe6ff;padding:7px 12px;border-radius:8px;font:600 12px system-ui;letter-spacing:.14em;cursor:pointer}
+#duelOv .cap button:hover{background:#1a2238}
+#duelOv .score{position:absolute;left:50%;top:14px;transform:translateX(-50%);display:flex;gap:18px;align-items:center;background:rgba(6,10,20,.78);border:1px solid #2a3042;padding:8px 18px;border-radius:12px}
+#duelOv .score b{font-size:22px;font-weight:900}
+#duelOv .score .p{color:#6fd8ff}#duelOv .score .e{color:#ff6a78}#duelOv .score span{opacity:.6;letter-spacing:.2em;font-size:11px}
+#duelOv .hud{position:absolute;left:0;right:0;bottom:0;padding:16px 22px;display:grid;grid-template-columns:1fr auto 1fr;gap:18px;align-items:end;background:linear-gradient(transparent, rgba(0,0,0,.55))}
+#duelOv .st{display:flex;flex-direction:column;gap:5px;min-width:180px}
+#duelOv .st.r{text-align:right}
+#duelOv .st small{letter-spacing:.2em;opacity:.65;font-size:10px}
+#duelOv .st b{font-size:22px;font-weight:800;line-height:1}
+#duelOv .st em{font-style:normal;font-size:11px;opacity:.75}
+#duelOv .bars{display:flex;flex-direction:column;gap:6px;min-width:260px}
+#duelOv .brow{display:flex;align-items:center;gap:8px}
+#duelOv .brow i{flex:0 0 42px;letter-spacing:.2em;font-size:10px;opacity:.7;font-style:normal}
+#duelOv .bb{flex:1;height:10px;background:rgba(255,255,255,.08);border-radius:5px;overflow:hidden;border:1px solid rgba(255,255,255,.08)}
+#duelOv .bb span{display:block;height:100%;transition:width .18s ease}
+#duelOv .bb.hp span{background:linear-gradient(90deg,#3ddc97,#9bffcf)}
+#duelOv .bb.sh span{background:linear-gradient(90deg,#6fd8ff,#bfe8ff)}
+#duelOv .bb.en span{background:linear-gradient(90deg,#ff6a78,#ffb3bc)}
+#duelOv .ret{position:absolute;left:50%;top:50%;width:46px;height:46px;transform:translate(-23px,-23px);pointer-events:none}
+#duelOv .ret svg{width:100%;height:100%;opacity:.8}
+#duelOv .lock{position:absolute;width:62px;height:62px;transform:translate(-31px,-31px);border:1.5px solid #ff6a78;border-radius:4px;opacity:0;transition:opacity .1s;pointer-events:none}
+#duelOv .lock.on{opacity:1}#duelOv .lock.hot{border-color:#ffc83a}
+#duelOv .target{position:absolute;color:#ff6a78;font:600 10px system-ui;letter-spacing:.14em;transform:translate(-50%,-110%);text-shadow:0 1px 4px #000;pointer-events:none}
+#duelOv .warn{position:absolute;left:50%;bottom:34%;transform:translateX(-50%);color:#ffc83a;font:800 13px system-ui;letter-spacing:.3em;opacity:0;transition:opacity .25s;text-shadow:0 0 12px #000}
+#duelOv .warn.on{opacity:1}
+#duelOv .ann{position:absolute;left:0;right:0;top:34%;text-align:center;font:900 46px/1 system-ui;letter-spacing:.14em;text-shadow:0 0 22px rgba(0,0,0,.8);opacity:0;transition:opacity .4s}
+#duelOv .ann.on{opacity:1}
+#duelOv .ann small{display:block;font-size:14px;letter-spacing:.3em;opacity:.8;margin-top:10px;font-weight:600}
+#duelOv .end{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);min-width:360px;background:rgba(8,12,22,.94);border:1px solid #2a3042;border-radius:14px;padding:22px 26px;pointer-events:auto;text-align:center}
+#duelOv .end h2{margin:0 0 6px;font-size:28px;letter-spacing:.06em}
+#duelOv .end .ey{font:700 11px system-ui;letter-spacing:.3em;opacity:.7;margin-bottom:12px}
+#duelOv .end .pay{margin:10px 0 16px;color:#ffd95e;font-weight:700;font-size:18px}
+#duelOv .end .row{display:flex;gap:10px;justify-content:center}
+#duelOv .end button{background:#1a2238;color:#e6ecff;border:1px solid #2a3042;padding:10px 18px;border-radius:10px;font:700 13px system-ui;letter-spacing:.14em;cursor:pointer}
+#duelOv .end button.p{background:#f2a43a;color:#141821;border-color:#f2a43a}
+#duelOv .end button:hover{filter:brightness(1.12)}
+#duelOv .hint{position:absolute;left:50%;top:22%;transform:translateX(-50%);background:rgba(8,12,22,.78);border:1px solid #2a3042;padding:9px 14px;border-radius:10px;font:600 12px system-ui;letter-spacing:.06em;opacity:0;transition:opacity .4s;text-align:center;max-width:540px}
+#duelOv .hint.on{opacity:1}
+`;
+
+let DUEL = null;
+
+function duelKeys() {
+  const K = {};
+  const dn = (e) => { if (!DUEL || !DUEL.active) return; if (['Tab', 'KeyQ', 'KeyE', 'KeyW', 'KeyS', 'KeyA', 'KeyD', 'Space', 'KeyF', 'ShiftLeft', 'ControlLeft', 'KeyR'].includes(e.code)) e.preventDefault(); K[e.code] = true; };
+  const up = (e) => { K[e.code] = false; };
+  const bl = () => { for (const k in K) K[k] = false; };
+  window.addEventListener('keydown', dn, true); window.addEventListener('keyup', up, true); window.addEventListener('blur', bl);
+  return { K, detach() { window.removeEventListener('keydown', dn, true); window.removeEventListener('keyup', up, true); window.removeEventListener('blur', bl); } };
+}
+
+function duelBuildShip(ship, wreck) {
+  const info = buildShip(ship, wreck);
+  info.group.scale.setScalar(2.4);
+  return info;
+}
+
+/* arena: a glowing box with a grid floor and asteroid clusters */
+function duelBuildArena(scene) {
+  const SZ = 420;   // half extent
+  // grid floor and ceiling
+  const gf = new THREE.GridHelper(SZ * 2, 32, 0x1e3858, 0x12223a);
+  gf.position.y = -SZ; scene.add(gf);
+  const gc = new THREE.GridHelper(SZ * 2, 32, 0x1e3858, 0x12223a);
+  gc.position.y = SZ; scene.add(gc);
+  // walls as faint planes
+  const wmat = new THREE.MeshBasicMaterial({ color: 0x6fd8ff, transparent: true, opacity: 0.045, side: THREE.DoubleSide });
+  const faces = [
+    [SZ * 2, SZ * 2, 0, 0, -SZ, 0, 0, 0], [SZ * 2, SZ * 2, 0, 0, SZ, Math.PI, 0, 0],
+    [SZ * 2, SZ * 2, -SZ, 0, 0, 0, Math.PI / 2, 0], [SZ * 2, SZ * 2, SZ, 0, 0, 0, -Math.PI / 2, 0],
+    [SZ * 2, SZ * 2, 0, 0, 0, Math.PI / 2, 0, 0] // back wall already covered; skip
+  ];
+  for (let i = 0; i < 4; i++) {
+    const f = faces[i], m = new THREE.Mesh(new THREE.PlaneGeometry(f[0], f[1]), wmat);
+    m.position.set(f[2], f[3], f[4]); m.rotation.set(f[5], f[6], f[7]); scene.add(m);
+  }
+  // wire edges of the cube — more visible
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(SZ * 2, SZ * 2, SZ * 2)), new THREE.LineBasicMaterial({ color: 0x6fd8ff, transparent: true, opacity: 0.6 }));
+  scene.add(edges);
+  // asteroids
+  const rocks = [];
+  const geom = new THREE.IcosahedronGeometry(1, 0), mat = new THREE.MeshStandardMaterial({ color: 0x5a6378, roughness: 0.9, metalness: 0.05, flatShading: true });
+  for (let i = 0; i < 24; i++) {
+    const m = new THREE.Mesh(geom, mat); const r = 12 + Math.random() * 28;
+    m.scale.set(r, r * 0.85, r * 1.1); m.position.set(rand(-SZ + 60, SZ - 60), rand(-SZ + 60, SZ - 60), rand(-SZ + 60, SZ - 60));
+    m.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6); scene.add(m);
+    rocks.push({ m, r: Math.max(r, r * 0.85, r * 1.1) });
+  }
+  // stars (points)
+  const NS = 2200, sp = new Float32Array(NS * 3);
+  for (let i = 0; i < NS; i++) { const a = Math.random() * Math.PI * 2, b = Math.acos(2 * Math.random() - 1), rr = 1800 + Math.random() * 600; sp[i * 3] = rr * Math.sin(b) * Math.cos(a); sp[i * 3 + 1] = rr * Math.cos(b); sp[i * 3 + 2] = rr * Math.sin(b) * Math.sin(a); }
+  const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+  scene.add(new THREE.Points(sg, new THREE.PointsMaterial({ color: 0xcfe4ff, size: 1.6, sizeAttenuation: false, depthWrite: false })));
+  // nebula glow
+  const gl = mkGlow('#4a2a9a', 1800, 0.35); gl.position.set(-900, 300, -1600); scene.add(gl);
+  const gl2 = mkGlow('#9a2a6a', 1800, 0.3); gl2.position.set(1100, -200, -1400); scene.add(gl2);
+  return { SZ, rocks };
+}
+
+function duelOpen(diffId) {
+  if (DUEL) duelClose();
+  if (!window.THREE) { toast && toast('3D not available', 'This browser can\'t load the duel.', 'bad'); return; }
+  const diff = duelDiff(diffId);
+  const cv = document.createElement('canvas'); cv.id = 'duelCv';
+  const ov = document.createElement('div'); ov.id = 'duelOv';
+  if (!document.getElementById('duelCss')) { const st = document.createElement('style'); st.id = 'duelCss'; st.textContent = DUEL_CSS; document.head.appendChild(st); }
+  document.body.append(cv, ov);
+  // UI chrome
+  ov.innerHTML = `
+    <div class="cap"><button data-act="duelQuit">LEAVE DUEL</button></div>
+    <div class="score"><div class="p"><span>YOU</span> <b id="duelPwin">0</b></div><span>ROUND <i id="duelRnd">1</i></span><div class="e"><b id="duelEwin">0</b> <span>${diff.name.toUpperCase()}</span></div></div>
+    <div class="ret"><svg viewBox="0 0 46 46" fill="none" stroke="#6fd8ff" stroke-width="1.5"><circle cx="23" cy="23" r="12"/><path d="M23 4v6M23 36v6M4 23h6M36 23h6"/></svg></div>
+    <div class="lock" id="duelLock"></div>
+    <div class="target" id="duelName">${diff.name.toUpperCase()} :: ${(diff.name + '-07').toUpperCase()}</div>
+    <div class="warn" id="duelWarn">◄ APPROACHING WALL ►</div>
+    <div class="ann" id="duelAnn">ROUND 1<small>GET READY</small></div>
+    <div class="hint" id="duelHint">W/S pitch &middot; A/D yaw &middot; Q/E roll &middot; SHIFT/CTRL throttle &middot; SPACE cannon &middot; F missile</div>
+    <div class="hud">
+      <div class="st"><small>SPEED</small><b id="duelSpd">0</b><em>m/s</em></div>
+      <div class="bars">
+        <div class="brow"><i>HULL</i><div class="bb hp"><span id="duelHull" style="width:100%"></span></div></div>
+        <div class="brow"><i>SHLD</i><div class="bb sh"><span id="duelShld" style="width:100%"></span></div></div>
+        <div class="brow"><i>FOE</i><div class="bb en"><span id="duelFoe" style="width:100%"></span></div></div>
+      </div>
+      <div class="st r"><small>ALTITUDE</small><b id="duelAlt">0</b><em>pitch <i id="duelPit">0</i>° &middot; roll <i id="duelRol">0</i>°</em></div>
+    </div>`;
+  ov.addEventListener('click', (e) => { const t = e.target.closest('[data-act]'); if (!t) return; const a = t.dataset.act; if (a === 'duelQuit') duelClose(); if (a === 'duelRematch') { duelClose(); setTimeout(() => duelOpen(diff.id), 60); } if (a === 'duelNext') duelNextRound(); if (a === 'duelLobby') duelClose(); });
+  const R = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: false, powerPreference: 'high-performance' });
+  R.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5)); R.setSize(window.innerWidth, window.innerHeight, false);
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x03050d); scene.fog = new THREE.Fog(0x03050d, 220, 820);
+  const cam = new THREE.PerspectiveCamera(66, window.innerWidth / window.innerHeight, 0.4, 3600); scene.add(cam);
+  scene.add(new THREE.AmbientLight(0x4a5888, 1.0));
+  const sun = new THREE.DirectionalLight(0xfff0d8, 2.8); sun.position.set(400, 300, 400); scene.add(sun);
+  const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1); rim.position.set(-300, -200, -400); scene.add(rim);
+  const arena = duelBuildArena(scene);
+
+  // ships
+  const pShip = shipById(profile.selectedShip);
+  const eShipPool = SHIPS.filter((s) => s.id !== pShip.id);
+  const eShip = Object.assign({}, eShipPool[DUEL_DIFFS.indexOf(diff) % eShipPool.length] || pShip, { color: diff.color, accent: '#ffffff' });
+  const pInfo = duelBuildShip(pShip, false), eInfo = duelBuildShip(eShip, false);
+  scene.add(pInfo.group); scene.add(eInfo.group);
+  // bright glows under each ship so they read at a glance in any lighting
+  const pGlow = mkGlow(pShip.color, 22, 0.75); pInfo.group.add(pGlow);
+  const eGlow = mkGlow(diff.color, 22, 0.8); eInfo.group.add(eGlow);
+
+  const keys = duelKeys();
+  const H = {
+    pwin: ov.querySelector('#duelPwin'), ewin: ov.querySelector('#duelEwin'), rnd: ov.querySelector('#duelRnd'),
+    hull: ov.querySelector('#duelHull'), shld: ov.querySelector('#duelShld'), foe: ov.querySelector('#duelFoe'),
+    spd: ov.querySelector('#duelSpd'), alt: ov.querySelector('#duelAlt'), pit: ov.querySelector('#duelPit'), rol: ov.querySelector('#duelRol'),
+    lock: ov.querySelector('#duelLock'), name: ov.querySelector('#duelName'), warn: ov.querySelector('#duelWarn'), ann: ov.querySelector('#duelAnn'), hint: ov.querySelector('#duelHint')
+  };
+
+  // physics state for a pilot
+  const makePilot = (isBot) => ({
+    pos: new THREE.Vector3(), vel: new THREE.Vector3(), q: new THREE.Quaternion(),
+    yaw: 0, pit: 0, rol: 0,                  // control intents
+    speed: 60, throttle: 0.6,                // m/s
+    hull: 100, maxHull: 100, shld: 100, maxShld: 100, shldRegenT: 0,
+    canFire: 0, canMiss: 0, cdFire: 0.18, cdMiss: 4.5,
+    bot: isBot, dead: false, invuln: 0, aimEyeRight: new THREE.Vector3(1, 0, 0)
+  });
+  const P = makePilot(false), E = makePilot(true);
+
+  // projectiles: cannon bolts and homing missiles
+  const bolts = [], miss = [], parts = [];
+  const boltGeom = new THREE.CylinderGeometry(0.4, 0.4, 7, 6); boltGeom.rotateX(Math.PI / 2);
+  const mkBolt = (color) => new THREE.Mesh(boltGeom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95 }));
+  const mkMiss = (color) => {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.ConeGeometry(0.7, 3, 10), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.6, metalness: 0.4, roughness: 0.4 }));
+    body.rotation.x = Math.PI / 2; g.add(body);
+    const tr = mkGlow(color, 14, 0.9); tr.scale.setScalar(1); g.add(tr); g.userData.tr = tr; return g;
+  };
+  const fireBolt = (from, dir, owner, color) => {
+    const b = mkBolt(color); b.position.copy(from); b.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir.clone().normalize()); scene.add(b);
+    bolts.push({ m: b, vel: dir.clone().multiplyScalar(420), life: 2.4, owner, dmg: 7 });
+    try { sfx.shot && sfx.shot(); } catch (e) { /* ignore */ }
+  };
+  const fireMiss = (from, dir, owner, target, color) => {
+    const g = mkMiss(color); g.position.copy(from); g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), dir.clone().normalize()); scene.add(g);
+    miss.push({ g, vel: dir.clone().multiplyScalar(140), life: 5.5, owner, target, dmg: 34, armT: 0.3, color });
+    try { sfx.boss && sfx.boss(); } catch (e) { /* ignore */ }
+  };
+
+  // round and match state
+  const state = { active: true, round: 1, pw: 0, ew: 0, phase: 'count', phaseT: 2.8, endShown: false, lastShot: 0, lastHit: 0, paused: false, flash: 0 };
+  // pilot-mimic stats (for the Mimic difficulty)
+  const mimic = { dist: 50, aggr: 0.5, samples: 0, dodgeLeft: 0, lastYawSign: 0 };
+
+  function placeShips() {
+    const S = arena.SZ;
+    P.pos.set(-140, 0, 140); P.vel.set(0, 0, 0); P.yaw = 0; P.pit = 0; P.rol = 0; P.speed = 60; P.throttle = 0.6;
+    P.hull = P.maxHull; P.shld = P.maxShld; P.invuln = 2.2; P.dead = false;
+    P.q.setFromEuler(new THREE.Euler(0, Math.PI / 4, 0));
+    E.pos.set(160, 20, -160); E.vel.set(0, 0, 0); E.yaw = 0; E.pit = 0; E.rol = 0; E.speed = 60 * diff.speed; E.throttle = 0.7;
+    E.hull = E.maxHull; E.shld = E.maxShld; E.invuln = 2.2; E.dead = false;
+    E.q.setFromEuler(new THREE.Euler(0, -Math.PI / 1.4, 0));
+    bolts.forEach((b) => scene.remove(b.m)); bolts.length = 0;
+    miss.forEach((m) => scene.remove(m.g)); miss.length = 0;
+    parts.forEach((p) => scene.remove(p.m)); parts.length = 0;
+    H.hint.classList.toggle('on', state.round === 1);
+  }
+
+  function showAnn(title, sub, dur) { H.ann.innerHTML = `${title}<small>${sub}</small>`; H.ann.classList.add('on'); clearTimeout(H.ann._t); H.ann._t = setTimeout(() => H.ann.classList.remove('on'), (dur || 1800)); }
+
+  function endRound(winnerIsPlayer) {
+    if (state.phase !== 'play') return;
+    state.phase = 'post'; state.phaseT = 2.2;
+    if (winnerIsPlayer) { state.pw++; H.pwin.textContent = state.pw; showAnn('ROUND WON', 'YOU LIVE TO FLY AGAIN'); }
+    else { state.ew++; H.ewin.textContent = state.ew; showAnn('ROUND LOST', 'BOT TAKES THE ROUND'); }
+    try { sfx[winnerIsPlayer ? 'crate' : 'deny'] && sfx[winnerIsPlayer ? 'crate' : 'deny'](); } catch (e) { /* ignore */ }
+  }
+  function duelNextRound() {
+    if (state.pw >= 2 || state.ew >= 2) { showEnd(); return; }
+    state.round++; state.phase = 'count'; state.phaseT = 2.2; H.rnd.textContent = state.round;
+    placeShips(); ov.querySelector('#duelEnd') && ov.querySelector('#duelEnd').remove();
+  }
+  function showEnd() {
+    const win = state.pw > state.ew; state.phase = 'end';
+    const diffMul = win ? 1 : 0.15;
+    const pay = Math.round(diff.reward * diffMul);
+    if (win) { earn(pay); addPilotXp(Math.round(diff.reward * 0.015)); try { sfx.crate && sfx.crate(); } catch (e) { /* ignore */ } }
+    profile.stats.runs = (profile.stats.runs || 0) + 1; save();
+    const d = document.createElement('div'); d.className = 'end'; d.id = 'duelEnd';
+    d.innerHTML = `<div class="ey">MATCH ${win ? 'WON' : 'LOST'} &middot; ${diff.name.toUpperCase()}</div>
+      <h2>${win ? 'VICTORY' : 'DEFEAT'}</h2>
+      <div class="pay">${win ? '+' : 'Consolation '}${fmt(pay)} shards</div>
+      <div class="row"><button data-act="duelLobby">HANGAR</button><button class="p" data-act="duelRematch">REMATCH</button></div>`;
+    ov.appendChild(d);
+  }
+
+  /* ---------------- flight physics (per pilot) ---------------- */
+  const _tmp = new THREE.Vector3(), _fwd = new THREE.Vector3(0, 0, -1), _up = new THREE.Vector3(0, 1, 0), _right = new THREE.Vector3(1, 0, 0);
+  function stepPilot(p, dt) {
+    if (p.dead) { p.vel.y -= dt * 14; p.pos.addScaledVector(p.vel, dt); return; }
+    // turn rates scale with difficulty for bot, ship for both
+    const yawRate = 1.6, pitRate = 1.5, rolRate = 2.4;
+    const eul = new THREE.Euler(p.pit * pitRate * dt, p.yaw * yawRate * dt, p.rol * rolRate * dt, 'YXZ');
+    const dq = new THREE.Quaternion().setFromEuler(eul);
+    p.q.multiply(dq); p.q.normalize();
+    const minS = 20, maxS = 170, acc = 60;
+    const target = minS + (maxS - minS) * p.throttle;
+    p.speed += clamp(target - p.speed, -acc * dt, acc * dt);
+    _fwd.set(0, 0, -1).applyQuaternion(p.q);
+    p.vel.copy(_fwd).multiplyScalar(p.speed);
+    p.pos.addScaledVector(p.vel, dt);
+    // arena box: steer back if near wall, hard clamp at the edge
+    const S = arena.SZ - 10;
+    for (const ax of ['x', 'y', 'z']) if (Math.abs(p.pos[ax]) > S) { p.pos[ax] = Math.sign(p.pos[ax]) * S; if (p === P) state.flash = 0.6; }
+    // asteroid collision: push out and hit hull
+    for (const r of arena.rocks) {
+      const dx = p.pos.x - r.m.position.x, dy = p.pos.y - r.m.position.y, dz = p.pos.z - r.m.position.z;
+      const d = Math.hypot(dx, dy, dz), rr = r.r + 6;
+      if (d < rr) {
+        const n = 1 / (d || 1); p.pos.x = r.m.position.x + dx * n * rr; p.pos.y = r.m.position.y + dy * n * rr; p.pos.z = r.m.position.z + dz * n * rr;
+        if (p.invuln <= 0) { damagePilot(p, 10, p === P); p.invuln = 0.8; }
+      }
+    }
+    if (p.invuln > 0) p.invuln -= dt;
+    // shield regen after no recent hits
+    p.shldRegenT -= dt;
+    if (p.shldRegenT <= 0 && p.shld < p.maxShld) p.shld = Math.min(p.maxShld, p.shld + dt * 14);
+    if (p.canFire > 0) p.canFire -= dt;
+    if (p.canMiss > 0) p.canMiss -= dt;
+    // apply the orientation to the model
+    (p === P ? pInfo.group : eInfo.group).position.copy(p.pos);
+    (p === P ? pInfo.group : eInfo.group).quaternion.copy(p.q);
+    // the ship model points +x in Overnaut world; rotate it so the nose matches -z here
+    (p === P ? pInfo.group : eInfo.group).rotateY(Math.PI / 2);
+  }
+
+  function damagePilot(p, dmg, isPlayer) {
+    if (p.dead) return;
+    p.shldRegenT = 3.5;
+    if (p.shld > 0) {
+      const absorbed = Math.min(p.shld, dmg); p.shld -= absorbed; dmg -= absorbed;
+      try { sfx.power && sfx.power(); } catch (e) { /* ignore */ }
+    }
+    if (dmg > 0) { p.hull -= dmg; try { sfx.hurt && sfx.hurt(); } catch (e) { /* ignore */ } if (isPlayer) state.flash = 0.8; }
+    if (p.hull <= 0 && !p.dead) { p.dead = true; p.hull = 0; explodeShip(p === P ? pInfo.group.position : eInfo.group.position, p === P ? pShip.color : eShip.color); endRound(p !== P); }
+  }
+
+  function explodeShip(pos, color) {
+    for (let i = 0; i < 28; i++) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, 1.2), new THREE.MeshBasicMaterial({ color }));
+      m.position.copy(pos); scene.add(m);
+      parts.push({ m, vel: new THREE.Vector3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize().multiplyScalar(rand(20, 80)), life: 1.4, rot: new THREE.Vector3(rand(-6, 6), rand(-6, 6), rand(-6, 6)) });
+    }
+    const fl = mkGlow(color, 90, 0.95); fl.position.copy(pos); scene.add(fl);
+    parts.push({ m: fl, vel: new THREE.Vector3(), life: 0.6, fade: true });
+  }
+
+  /* ---------------- bot AI ---------------- */
+  const bot = { react: 0, decideT: 0, barrelT: 0, barrelDir: 0, lastPshld: 100, pSpeed: 60 };
+  function stepBot(dt) {
+    if (E.dead) { E.yaw = 0; E.pit = 0; E.rol = 0; E.throttle = 0; return; }
+    bot.react -= dt;
+    // vector to player
+    const toP = _tmp.copy(P.pos).sub(E.pos);
+    const dist = toP.length(); const dir = toP.clone().normalize();
+    _fwd.set(0, 0, -1).applyQuaternion(E.q);
+    const aimErr = _fwd.angleTo(dir);   // radians 0..pi
+    // desired heading: lead the player slightly
+    const leadT = clamp(dist / 480, 0, 0.9);
+    const leadPt = _tmp.copy(P.pos).addScaledVector(P.vel, leadT * (diff.aim + 0.2));
+    const want = leadPt.clone().sub(E.pos).normalize();
+    // bank-to-turn: compare want vs forward in local space
+    const inv = E.q.clone().invert();
+    const local = want.clone().applyQuaternion(inv);
+    const yawCmd = clamp(-local.x * 2, -1, 1);
+    const pitCmd = clamp(local.y * 2, -1, 1);
+    // add dodging: if player's forward points at us and we are close, roll+yaw randomly
+    const pFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(P.q);
+    const pAim = pFwd.dot(dir.clone().negate());
+    const underFire = pAim > 0.9 && dist < 240;
+    if (underFire && bot.barrelT <= 0 && Math.random() < diff.dodge * dt * 2.5) { bot.barrelT = 0.6 + Math.random() * 0.4; bot.barrelDir = Math.random() < 0.5 ? -1 : 1; }
+    if (bot.barrelT > 0) { bot.barrelT -= dt; E.rol = bot.barrelDir; E.yaw = bot.barrelDir * 0.7; E.pit = Math.sin(bot.barrelT * 10) * 0.6; }
+    else { E.rol = clamp(-yawCmd * 0.8, -1, 1); E.yaw = yawCmd * (0.7 + diff.dodge * 0.5); E.pit = pitCmd * 0.8; }
+    // throttle: close at medium distance, hold at short
+    E.throttle = dist > 200 ? 1.0 : dist > 100 ? 0.75 : 0.55;
+    // mimic adaptation: remember how often the player gets within range and picks fights
+    if (diff.mimic) {
+      mimic.samples++; mimic.dist = mimic.dist * 0.995 + dist * 0.005; const near = dist < 180 ? 1 : 0; mimic.aggr = mimic.aggr * 0.995 + near * 0.005;
+      E.throttle = clamp(0.55 + mimic.aggr * 0.5, 0.55, 1.0);
+    }
+    // weapons: fire cannon when aim is good and we are in range
+    if (E.canFire <= 0 && aimErr < (0.12 + (1 - diff.aim) * 0.25) && dist < 340) {
+      const bOff = _fwd.clone().multiplyScalar(6).add(E.pos);
+      const shoot = dir.clone(); if (Math.random() > diff.aim) { shoot.x += rand(-0.08, 0.08); shoot.y += rand(-0.08, 0.08); shoot.normalize(); }
+      fireBolt(bOff, shoot, 'E', diff.color);
+      E.canFire = 0.22 / Math.max(0.4, diff.fire);
+    }
+    // missile every so often if close enough and we have a line
+    if (E.canMiss <= 0 && dist < 420 && dist > 60 && Math.random() < diff.miss * dt * 0.8) {
+      const bOff = _fwd.clone().multiplyScalar(6).add(E.pos);
+      fireMiss(bOff, dir, 'E', P, '#ff8ea0'); E.canMiss = E.cdMiss * (1.4 - diff.fire * 0.5);
+    }
+  }
+
+  function stepPlayerInput(dt) {
+    if (P.dead) { P.yaw = 0; P.pit = 0; P.rol = 0; P.throttle = 0.2; return; }
+    const K = keys.K;
+    P.pit = (K.KeyW ? -1 : 0) + (K.KeyS ? 1 : 0);
+    P.yaw = (K.KeyA ? 1 : 0) + (K.KeyD ? -1 : 0);
+    P.rol = (K.KeyQ ? 1 : 0) + (K.KeyE ? -1 : 0);
+    if (K.ShiftLeft) P.throttle = Math.min(1, P.throttle + dt * 1.2);
+    if (K.ControlLeft) P.throttle = Math.max(0, P.throttle - dt * 1.2);
+    if (K.Space && P.canFire <= 0) {
+      _fwd.set(0, 0, -1).applyQuaternion(P.q);
+      const bOff = _fwd.clone().multiplyScalar(6).add(P.pos);
+      fireBolt(bOff, _fwd.clone(), 'P', '#6fd8ff'); P.canFire = P.cdFire;
+    }
+    if (K.KeyF && P.canMiss <= 0) {
+      _fwd.set(0, 0, -1).applyQuaternion(P.q);
+      const bOff = _fwd.clone().multiplyScalar(6).add(P.pos);
+      fireMiss(bOff, _fwd.clone(), 'P', E, '#9fe9ff'); P.canMiss = P.cdMiss;
+    }
+  }
+
+  /* ---------------- projectiles ---------------- */
+  function stepProjectiles(dt) {
+    for (let i = bolts.length - 1; i >= 0; i--) {
+      const b = bolts[i]; b.life -= dt;
+      b.m.position.addScaledVector(b.vel, dt);
+      const tgt = b.owner === 'P' ? E : P;
+      const d = b.m.position.distanceTo(tgt === P ? pInfo.group.position : eInfo.group.position);
+      if (d < 4) { damagePilot(tgt, b.dmg, tgt === P); scene.remove(b.m); bolts.splice(i, 1); continue; }
+      let hitRock = false; for (const r of arena.rocks) if (b.m.position.distanceTo(r.m.position) < r.r + 1) { hitRock = true; break; }
+      if (b.life <= 0 || hitRock) { scene.remove(b.m); bolts.splice(i, 1); }
+    }
+    for (let i = miss.length - 1; i >= 0; i--) {
+      const m = miss[i]; m.life -= dt; m.armT -= dt;
+      // home toward target
+      const t = m.target, tp = t === P ? pInfo.group.position : eInfo.group.position;
+      const dir = tp.clone().sub(m.g.position);
+      const dd = dir.length(); dir.normalize();
+      const turn = 2.2;
+      const vdir = m.vel.clone().normalize();
+      const newDir = vdir.clone().multiplyScalar(1 - turn * dt).add(dir.clone().multiplyScalar(turn * dt)).normalize();
+      const sp = Math.min(260, m.vel.length() + 90 * dt);
+      m.vel.copy(newDir).multiplyScalar(sp);
+      m.g.position.addScaledVector(m.vel, dt);
+      m.g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), newDir);
+      if (dd < 5 && m.armT <= 0) { damagePilot(t, m.dmg, t === P); explodeShip(m.g.position.clone(), m.color); scene.remove(m.g); miss.splice(i, 1); continue; }
+      let hitRock = false; for (const r of arena.rocks) if (m.g.position.distanceTo(r.m.position) < r.r + 2) { hitRock = true; break; }
+      if (m.life <= 0 || hitRock) { explodeShip(m.g.position.clone(), m.color); scene.remove(m.g); miss.splice(i, 1); }
+    }
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i]; p.life -= dt;
+      p.m.position.addScaledVector(p.vel, dt);
+      if (p.rot) p.m.rotation.set(p.m.rotation.x + p.rot.x * dt, p.m.rotation.y + p.rot.y * dt, p.m.rotation.z + p.rot.z * dt);
+      if (p.fade && p.m.material) p.m.material.opacity = Math.max(0, p.life / 0.6);
+      if (p.life <= 0) { scene.remove(p.m); parts.splice(i, 1); }
+    }
+  }
+
+  /* ---------------- chase camera ---------------- */
+  const camOff = new THREE.Vector3(0, 10, 32);
+  function stepCamera(dt) {
+    _fwd.set(0, 0, -1).applyQuaternion(P.q);
+    _up.set(0, 1, 0).applyQuaternion(P.q);
+    const back = _fwd.clone().multiplyScalar(-camOff.z);
+    const up = _up.clone().multiplyScalar(camOff.y);
+    const target = P.pos.clone().add(back).add(up);
+    cam.position.lerp(target, Math.min(1, dt * 7.5));
+    const look = P.pos.clone().addScaledVector(_fwd, 40);
+    cam.lookAt(look);
+    // a little banking
+    cam.up.copy(_up);
+    cam.fov = 66 + Math.min(10, (P.speed - 60) * 0.12); cam.updateProjectionMatrix();
+  }
+
+  /* ---------------- HUD sync ---------------- */
+  function syncHud() {
+    H.hull.style.width = Math.max(0, (P.hull / P.maxHull) * 100) + '%';
+    H.shld.style.width = Math.max(0, (P.shld / P.maxShld) * 100) + '%';
+    H.foe.style.width = Math.max(0, (E.hull / E.maxHull) * 100) + '%';
+    H.spd.textContent = Math.round(P.speed);
+    H.alt.textContent = Math.round(P.pos.y);
+    // pitch and roll from the forward and right vectors
+    _fwd.set(0, 0, -1).applyQuaternion(P.q); const pit = Math.round(Math.asin(clamp(_fwd.y, -1, 1)) * 180 / Math.PI);
+    _right.set(1, 0, 0).applyQuaternion(P.q); const rol = Math.round(Math.atan2(_right.y, Math.sqrt(_right.x * _right.x + _right.z * _right.z)) * 180 / Math.PI);
+    H.pit.textContent = pit; H.rol.textContent = rol;
+    // target lock marker in screen space
+    const ep = eInfo.group.position.clone().project(cam);
+    const onScr = ep.z > 0 && ep.z < 1 && Math.abs(ep.x) < 1 && Math.abs(ep.y) < 1;
+    if (onScr) {
+      const sx = (ep.x * 0.5 + 0.5) * window.innerWidth, sy = (-ep.y * 0.5 + 0.5) * window.innerHeight;
+      H.lock.style.left = sx + 'px'; H.lock.style.top = sy + 'px'; H.lock.classList.add('on');
+      _fwd.set(0, 0, -1).applyQuaternion(P.q);
+      const toE = eInfo.group.position.clone().sub(P.pos).normalize();
+      H.lock.classList.toggle('hot', _fwd.dot(toE) > 0.985);
+      H.name.style.left = sx + 'px'; H.name.style.top = sy + 'px'; H.name.style.display = '';
+    } else { H.lock.classList.remove('on'); H.name.style.display = 'none'; }
+    // wall warning
+    const near = Math.max(Math.abs(P.pos.x), Math.abs(P.pos.y), Math.abs(P.pos.z)) > arena.SZ - 60;
+    H.warn.classList.toggle('on', near);
+    // red hit flash
+    if (state.flash > 0) { state.flash -= 1 / 60; ov.style.background = `rgba(255,0,0,${(state.flash * 0.25).toFixed(3)})`; } else ov.style.background = '';
+  }
+
+  /* ---------------- main loop ---------------- */
+  let last = performance.now(), rafId = 0;
+  placeShips(); showAnn('ROUND 1', 'GET READY');
+  setTimeout(() => H.hint.classList.remove('on'), 9000);
+  function frame(now) {
+    if (!DUEL || DUEL.id !== state) { return; }
+    const dt = Math.min(0.033, (now - last) / 1000); last = now;
+    if (state.phase === 'count') { state.phaseT -= dt; if (state.phaseT <= 0) { state.phase = 'play'; showAnn('FIGHT', ''); } }
+    else if (state.phase === 'play') { stepPlayerInput(dt); stepBot(dt); stepPilot(P, dt); stepPilot(E, dt); stepProjectiles(dt); }
+    else if (state.phase === 'post') { state.phaseT -= dt; stepPilot(P, dt); stepPilot(E, dt); stepProjectiles(dt); if (state.phaseT <= 0) duelNextRound(); }
+    else if (state.phase === 'end') { stepPilot(P, dt); stepPilot(E, dt); stepProjectiles(dt); if (!state.endShown) { state.endShown = true; } }
+    stepCamera(dt);
+    syncHud();
+    try { R.render(scene, cam); } catch (e) { console.warn('duel render', e); }
+    rafId = requestAnimationFrame(frame);
+  }
+  const onResize = () => { R.setSize(window.innerWidth, window.innerHeight, false); cam.aspect = window.innerWidth / window.innerHeight; cam.updateProjectionMatrix(); };
+  window.addEventListener('resize', onResize);
+  DUEL = { id: state, close() {
+    cancelAnimationFrame(rafId); keys.detach(); window.removeEventListener('resize', onResize);
+    scene.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) { const ms = Array.isArray(o.material) ? o.material : [o.material]; ms.forEach((m) => { if (m.map) m.map.dispose(); m.dispose(); }); } });
+    try { R.dispose(); R.forceContextLoss(); } catch (e) { /* ignore */ }
+    cv.remove(); ov.remove();
+  } };
+  rafId = requestAnimationFrame(frame);
+}
+
+function duelClose() { if (DUEL) { DUEL.close(); DUEL = null; } }
+
+function duelPanel() {
+  const rows = DUEL_DIFFS.map((d) => `<div class="duel-row"><b style="color:${d.color}">${d.name}</b><span class="muted">${d.tag}${d.mimic ? ' &middot; adapts to your style' : ''}</span><button class="btn ${d.id === 'pilot' ? 'primary' : 'ghost'}" data-act="duelStart" data-id="${d.id}">Fight &middot; +${fmt(d.reward)}</button></div>`).join('');
+  return `<div class="panel pad">
+    <div class="eyebrow">DUEL &middot; 3D FLIGHT</div>
+    <h2 style="margin:4px 0 6px">Face a bot pilot in a box arena</h2>
+    <p class="muted" style="margin:0 0 12px">Chase-camera flight with pitch, yaw and roll. Best of 3 rounds against a computer pilot. Five difficulties, from Cadet to Nightmare, plus Mimic, which adapts to how you fly. Win pays shards.</p>
+    ${rows}
+    <p class="muted" style="margin:10px 0 0;font-size:11px">Controls: W/S pitch, A/D yaw, Q/E roll, SHIFT/CTRL throttle, SPACE cannon, F missile.</p>
+  </div>`;
+}
+Object.assign(ACT, { duelStart: (d) => duelOpen(d.id) });
 
 /* ---- HUD ---- */
 const H = {};

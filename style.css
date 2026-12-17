@@ -458,6 +458,7 @@ kbd {
 .draft-card p { font-size: 12.5px; color: var(--muted); }
 .key-hint { position: absolute; top: 8px; right: 10px; font: 700 11px var(--mono); color: var(--dim); }
 .debrief { width: min(100%, 620px) !important; }
+.duel-row{display:flex;align-items:center;gap:12px;padding:10px;border-radius:9px;background:rgba(255,255,255,.03);margin:7px 0}.duel-row b{min-width:110px}.duel-row span{flex:1;font-size:12px}.tab i.dot.new{background:#ff6a78;opacity:1}
 .debrief h2 { font-size: 30px; }
 .tiles.four { grid-template-columns: repeat(4, 1fr); margin: 14px 0; }
 .payout { display: grid; gap: 4px; margin-bottom: 12px; }
